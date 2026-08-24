@@ -1,0 +1,35 @@
+name = "market-analysis-worker"
+main = "src/index.ts"
+compatibility_date = "2024-08-21"
+
+# Durable Object: gateway persistente de dados de mercado (1 por símbolo).
+# Implementado na Etapa 2 — ainda não codificado.
+[[durable_objects.bindings]]
+name = "MARKET_DATA_GATEWAY"
+class_name = "MarketDataGateway"
+
+[[migrations]]
+tag = "v1"
+new_classes = ["MarketDataGateway"]
+
+# D1: armazenamento real de trades (ver worker/schema.sql). Enquanto este
+# binding estiver comentado, o gateway usa um fallback em memória
+# (InMemoryTradeStore) — funciona para testar o pipeline via `wrangler dev`,
+# mas os dados somem a cada reinício. Para persistência real:
+#   1. wrangler d1 create market-analysis-db
+#   2. wrangler d1 execute market-analysis-db --file=./schema.sql
+#   3. Copiar o database_id retornado para baixo e descomentar este bloco.
+# [[d1_databases]]
+# binding = "DB"
+# database_name = "market-analysis-db"
+# database_id = "<preencher-com-o-id-retornado-por-wrangler-d1-create>"
+
+# R2: dump bruto append-only dos trades reais, para replay/auditoria.
+# [[r2_buckets]]
+# binding = "RAW_TRADES"
+# bucket_name = "market-analysis-raw-trades"
+
+# KV: snapshot leve do estado atual (status da conexão, último preço real).
+# [[kv_namespaces]]
+# binding = "STATE_KV"
+# id = "<preencher-apos-etapa-2>"
