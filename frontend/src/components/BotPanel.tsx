@@ -1,3 +1,4 @@
+import { useState } from "react";
 import { deriveBotState, type BotEvent, type BotMode } from "../hooks/useBotEvents";
 import { fmtDateTime, fmtNum, fmtPct, fmtPrice, fmtSigned, utcMidnightLocalLabel } from "../lib/format";
 
@@ -29,11 +30,33 @@ const td: React.CSSProperties = { padding: "4px 8px", borderBottom: "1px solid v
 const fmt = (v: number | null | undefined, d = 2) => fmtNum(v, d, d);
 const time = (ts: number) => fmtDateTime(ts);
 
-/** Banner de alertas críticos — fica no topo do painel, fora de qualquer acordeão. */
+const DISMISS_KEY = "tb-dismissed-alerts";
+function readDismissed(): number {
+  try {
+    return Number(localStorage.getItem(DISMISS_KEY)) || 0;
+  } catch {
+    return 0;
+  }
+}
+
+/**
+ * Banner de alertas críticos — fica no topo do painel, fora de qualquer acordeão. "Robô não iniciou" some sozinho quando
+ * ele inicia depois; "Dispensar" esconde neste aparelho os alertas já vistos (um alerta NOVO volta a aparecer).
+ */
 export function BotCriticalBanner({ events }: { events: BotEvent[] | null }) {
+  const [dismissedUpTo, setDismissedUpTo] = useState(readDismissed);
   if (!events) return null;
-  const { criticals } = deriveBotState(events);
+  const criticals = deriveBotState(events).criticals.filter((e) => e.ts > dismissedUpTo);
   if (criticals.length === 0) return null;
+  const dismiss = () => {
+    const upTo = Math.max(...criticals.map((e) => e.ts));
+    setDismissedUpTo(upTo);
+    try {
+      localStorage.setItem(DISMISS_KEY, String(upTo));
+    } catch {
+      /* sem armazenamento: vale até recarregar */
+    }
+  };
   return (
     <div
       role="alert"
@@ -43,14 +66,22 @@ export function BotCriticalBanner({ events }: { events: BotEvent[] | null }) {
         borderRadius: "var(--radius)",
         padding: "10px 14px",
         fontSize: 13,
+        display: "flex",
+        gap: 10,
+        alignItems: "flex-start",
       }}
     >
-      <strong style={{ color: "var(--bearish)" }}>Atenção — alerta crítico do robô nas últimas 24h</strong>
-      {criticals.slice(0, 3).map((e, i) => (
-        <div key={i} style={{ marginTop: 4 }}>
-          {time(e.ts)} · {e.symbol} · {e.message}
-        </div>
-      ))}
+      <div style={{ flex: 1 }}>
+        <strong style={{ color: "var(--bearish)" }}>Atenção — alerta crítico do robô nas últimas 24h</strong>
+        {criticals.slice(0, 3).map((e, i) => (
+          <div key={i} style={{ marginTop: 4 }}>
+            {time(e.ts)} · {e.symbol} · {e.message}
+          </div>
+        ))}
+      </div>
+      <button type="button" className="btn" onClick={dismiss} title="Esconde estes alertas neste aparelho. Alertas novos voltam a aparecer.">
+        Dispensar
+      </button>
     </div>
   );
 }

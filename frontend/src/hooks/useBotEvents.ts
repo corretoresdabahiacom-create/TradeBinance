@@ -87,7 +87,11 @@ export function deriveBotState(events: BotEvent[]) {
   const eligibility = ((report?.data?.results as EligibilityRow[] | undefined) ?? []).slice();
   const openPositions = openPositionsBySymbol(events);
   const openPosition = openPositions[0] ?? null;
-  const criticals = events.filter((e) => e.severity === "critical" && Date.now() - e.ts < 24 * 3_600_000);
+  // Alerta crítico das últimas 24 h que ainda vale: "o robô não iniciou" deixa de valer quando ele iniciou depois.
+  const lastStart = started?.ts ?? 0;
+  const criticals = events.filter(
+    (e) => e.severity === "critical" && Date.now() - e.ts < 24 * 3_600_000 && !(e.type === "bot_config_error" && lastStart > e.ts)
+  );
   return {
     mode: (started?.mode ?? events[0]?.mode ?? null) as BotMode | null,
     startedAt: started?.ts ?? null,
