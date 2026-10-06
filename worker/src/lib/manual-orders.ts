@@ -18,6 +18,10 @@ export interface ManualOrder {
   status: "pending" | "done" | "rejected";
   message: string | null;
   resolvedAt: number | null;
+  /** Preço que o usuário via ao clicar (proteção: o robô não entra se o mercado andou contra além da tolerância). */
+  refPrice: number | null;
+  /** Tolerância de preço em % (0,01 a 5). */
+  maxSlippagePct: number | null;
 }
 
 export interface NewManualOrder {
@@ -25,6 +29,8 @@ export interface NewManualOrder {
   direction: "LONG" | "SHORT";
   valueUsd: number;
   interval: ManualInterval;
+  refPrice: number | null;
+  maxSlippagePct: number | null;
 }
 
 export function validateNewOrder(input: unknown): { ok: true; order: NewManualOrder } | { ok: false; error: string } {
@@ -36,7 +42,14 @@ export function validateNewOrder(input: unknown): { ok: true; order: NewManualOr
     return { ok: false, error: "Informe o valor da posição em USDT (de 10 a 10.000.000)." };
   }
   if (o.interval !== "15m" && o.interval !== "1h") return { ok: false, error: "O tempo precisa ser 15m ou 1h." };
-  return { ok: true, order: { symbol: o.symbol, direction: o.direction, valueUsd: Math.round(o.valueUsd * 100) / 100, interval: o.interval } };
+  const refPrice = o.refPrice ?? null;
+  if (refPrice !== null && (typeof refPrice !== "number" || !Number.isFinite(refPrice) || refPrice <= 0)) return { ok: false, error: "Preço de referência inválido." };
+  const tol = o.maxSlippagePct ?? null;
+  if (tol !== null && (typeof tol !== "number" || !(tol >= 0.01 && tol <= 5))) return { ok: false, error: "Tolerância de preço precisa ficar entre 0,01% e 5%." };
+  return {
+    ok: true,
+    order: { symbol: o.symbol, direction: o.direction, valueUsd: Math.round(o.valueUsd * 100) / 100, interval: o.interval, refPrice, maxSlippagePct: tol },
+  };
 }
 
 export function validateResult(input: unknown): { ok: true; id: string; status: "done" | "rejected"; message: string } | { ok: false; error: string } {
@@ -69,6 +82,8 @@ interface Row {
   status: string;
   message: string | null;
   resolved_at: number | null;
+  ref_price?: number | null;
+  max_slip_pct?: number | null;
 }
 const fromRow = (r: Row): ManualOrder => ({
   id: r.id,
@@ -80,6 +95,8 @@ const fromRow = (r: Row): ManualOrder => ({
   status: r.status as ManualOrder["status"],
   message: r.message,
   resolvedAt: r.resolved_at,
+  refPrice: r.ref_price ?? null,
+  maxSlippagePct: r.max_slip_pct ?? null,
 });
 const newId = () => crypto.randomUUID();
 const EXPIRED = "Expirou: o robô não respondeu em 2 minutos (parado, pausado por rede ou fora do modo Paper). Nada foi executado.";
@@ -90,14 +107,19 @@ export class D1ManualOrderStore implements ManualOrderStore {
   private async ensure() {
     if (this.ready) return;
     await this.db.prepare(CREATE_SQL).run();
+    // Bancos criados antes da proteção de preço: acrescenta as colunas novas.
+    const cols = await this.db.prepare("SELECT name FROM pragma_table_info('manual_orders')").all<{ name: string }>();
+    const have = new Set((cols.results ?? []).map((c) => c.name));
+    if (!have.has("ref_price")) await this.db.prepare("ALTER TABLE manual_orders ADD COLUMN ref_price REAL").run();
+    if (!have.has("max_slip_pct")) await this.db.prepare("ALTER TABLE manual_orders ADD COLUMN max_slip_pct REAL").run();
     this.ready = true;
   }
   async add(order: NewManualOrder, nowMs: number) {
     await this.ensure();
     const id = newId();
     await this.db
-      .prepare("INSERT INTO manual_orders (id, symbol, direction, value_usd, interval, created_at, status) VALUES (?, ?, ?, ?, ?, ?, 'pending')")
-      .bind(id, order.symbol, order.direction, order.valueUsd, order.interval, nowMs)
+      .prepare("INSERT INTO manual_orders (id, symbol, direction, value_usd, interval, created_at, status, ref_price, max_slip_pct) VALUES (?, ?, ?, ?, ?, ?, 'pending', ?, ?)")
+      .bind(id, order.symbol, order.direction, order.valueUsd, order.interval, nowMs, order.refPrice, order.maxSlippagePct)
       .run();
     // Mantém a tabela pequena: nada com mais de 7 dias.
     await this.db.prepare("DELETE FROM manual_orders WHERE created_at < ?").bind(nowMs - 7 * 86_400_000).run();

@@ -806,6 +806,37 @@ export const HELP_SECTIONS: Array<HelpSection & { group: (typeof HELP_GROUPS)[nu
     ),
   },
   {
+    id: "tempos-e-atrasos",
+    group: "Robô",
+    title: "Tempos da Binance e compensação de atrasos",
+    keywords: "latencia atraso tempo vela fechamento ordem execucao slippage spread tolerancia preco clique",
+    body: (
+      <>
+        <p>
+          O robô mede, o tempo todo, quanto demora cada etapa: a <strong>vela fechar na Binance → o robô decidir</strong>, o{" "}
+          <strong>negócio acontecer → chegar ao robô</strong>, a <strong>ordem ir e voltar</strong> (Testnet/Real) ou a consulta ao livro (Paper)
+          e o <strong>preço executado pior que o da decisão</strong>. O painel mostra também o atraso <strong>Binance → sua tela</strong>. Tudo em
+          “Tempos medidos”, abaixo do gráfico (típico = p50, pior caso = p95).
+        </p>
+        <p>
+          Antes de CADA entrada — do robô e manual, em Paper, Testnet e Real — o robô calcula: taxa (0,05% por lado) + meio spread + quanto o preço
+          pode andar no pior caso durante esses tempos. Se isso comer mais da metade do alvo, <strong>não entra</strong> (“Sem lucro depois dos
+          atrasos”). O tamanho da posição também desconta esse custo. Quando a saída pode escorregar mais do que o backtest supõe, o{" "}
+          <strong>alvo é antecipado</strong> para executar antes do preço voltar.
+        </p>
+        <p>
+          O ciclo do robô roda ~1,2 s depois de cada fechamento de vela (antes podia levar até 20 s). Com o painel aberto, a entrada manual é lida
+          a cada 2 s. Na entrada manual, o preço que você vê vai junto: se o mercado andar contra você mais que a <strong>tolerância</strong> até
+          executar, a ordem é recusada.
+        </p>
+        <Note kind="warn">
+          Isso reduz o custo dos atrasos e evita entradas que já nascem sem lucro, mas <strong>não garante lucro</strong>: o preço pode andar mais
+          que o pior caso medido. Entrar no meio da vela (antes de ela fechar) só será ligado para operar depois de validado no histórico real.
+        </Note>
+      </>
+    ),
+  },
+  {
     id: "vigilancia",
     group: "Robô",
     title: "Vigilância de posições (proteção contra falhas)",

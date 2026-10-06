@@ -49,6 +49,8 @@ export class ControlSource {
   private current: ControlState = DEFAULT_CONTROL;
   private updatedAt: number | null = null;
   private orders: ManualOrderRequest[] = [];
+  /** Última vez que alguém estava com o painel aberto (do Worker). */
+  appSeenAt: number | null = null;
 
   constructor(
     private readonly workerUrl: string,
@@ -77,13 +79,14 @@ export class ControlSource {
         signal: AbortSignal.timeout(10_000),
       });
       if (!resp.ok) return { changed: false, errors: [`HTTP ${resp.status}`] };
-      const body = (await resp.json()) as { control?: unknown; updatedAt?: number | null; orders?: unknown };
+      const body = (await resp.json()) as { control?: unknown; updatedAt?: number | null; orders?: unknown; appSeenAt?: unknown };
       const v = validateControl(body.control);
       if (!v.ok) {
         logger.warn("Controle do Worker inválido — mantendo o anterior", { errors: v.errors });
         return { changed: false, errors: v.errors };
       }
       this.orders = parseOrders(body.orders);
+      this.appSeenAt = typeof body.appSeenAt === "number" && Number.isFinite(body.appSeenAt) ? body.appSeenAt : null;
       this.updatedAt = typeof body.updatedAt === "number" ? body.updatedAt : null;
       const cur = this.current;
       const changed = v.control.halt !== cur.halt || v.control.disconnect !== cur.disconnect || v.control.stopAll !== cur.stopAll || v.control.mode !== cur.mode;
@@ -103,6 +106,10 @@ export interface ManualOrderRequest {
   valueUsd: number;
   interval: "15m" | "1h";
   createdAt: number;
+  /** Preço que você via na tela ao clicar (proteção contra o mercado andar durante o envio). */
+  refPrice: number | null;
+  /** Quanto o preço pode andar contra você desde o clique (%). */
+  maxSlippagePct: number | null;
 }
 
 function parseOrders(raw: unknown): ManualOrderRequest[] {
@@ -117,7 +124,9 @@ function parseOrders(raw: unknown): ManualOrderRequest[] {
     if (typeof o.valueUsd !== "number" || !(o.valueUsd >= 10) || !Number.isFinite(o.valueUsd)) continue;
     if (o.interval !== "15m" && o.interval !== "1h") continue;
     if (typeof o.createdAt !== "number") continue;
-    out.push({ id: o.id, symbol: o.symbol, direction: o.direction, valueUsd: o.valueUsd, interval: o.interval, createdAt: o.createdAt });
+    const refPrice = typeof o.refPrice === "number" && o.refPrice > 0 && Number.isFinite(o.refPrice) ? o.refPrice : null;
+    const maxSlippagePct = typeof o.maxSlippagePct === "number" && o.maxSlippagePct >= 0.01 && o.maxSlippagePct <= 5 ? o.maxSlippagePct : null;
+    out.push({ id: o.id, symbol: o.symbol, direction: o.direction, valueUsd: o.valueUsd, interval: o.interval, createdAt: o.createdAt, refPrice, maxSlippagePct });
   }
   return out;
 }

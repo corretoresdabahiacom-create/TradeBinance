@@ -3,6 +3,8 @@ import { useLiveCandles, type LiveSource } from "../hooks/useLiveCandles";
 import type { BotEvent } from "../hooks/useBotEvents";
 import { buildOverlays, INTERVAL_MS, type ChartCandle } from "../lib/chart-overlays";
 import { fmtNum } from "../lib/format";
+import { LatencyPanel } from "./LatencyPanel";
+import type { BotStatusRow } from "../types/bot-control";
 
 const W = 900;
 const H = 380;
@@ -23,10 +25,11 @@ const price = (v: number) => fmtNum(v, v >= 1000 ? 1 : 4, 0);
  * Gráfico de velas REAIS (montadas das barras de 1 minuto) com as entradas e saídas do robô, a posição aberta (entrada,
  * stop e alvo) e — quando existe um sinal recente — a faixa "onde entrar". Nenhuma vela ou marcador é inventado.
  */
-export function CandleChart({ symbol, events }: { symbol: string; events: BotEvent[] | null }) {
+export function CandleChart({ symbol, events, bots = [] }: { symbol: string; events: BotEvent[] | null; bots?: BotStatusRow[] }) {
   const [interval, setInterval_] = useState<"15m" | "1h">("15m");
   const [hover, setHover] = useState<number | null>(null);
-  const { candles, error, updatedAt, source, restPath, stats } = useLiveCandles(symbol, interval);
+  const { candles, error, updatedAt, source, restPath, stats, book } = useLiveCandles(symbol, interval);
+  const spreadPct = book ? ((book.ask - book.bid) / ((book.ask + book.bid) / 2)) * 100 : null;
   const ov = useMemo(() => (candles ? buildOverlays(events ?? [], symbol, interval, candles, Date.now()) : null), [events, symbol, interval, candles]);
 
   const geo = useMemo(() => {
@@ -154,6 +157,11 @@ export function CandleChart({ symbol, events }: { symbol: string; events: BotEve
             {` · ${stats.perSecond} atualizações/s`}
             {stats.delayMs !== null && ` · atraso ~${Math.max(0, stats.delayMs)} ms`}
             {error && source !== "ws" && ` · (${error}; mostrando o último dado real)`}
+            {book && (
+              <>
+                {" · "}compra <strong style={{ color: "var(--bullish)" }}>{price(book.bid)}</strong> · venda <strong style={{ color: "var(--bearish)" }}>{price(book.ask)}</strong>
+              </>
+            )}
           </>
         )}
       </div>
@@ -234,6 +242,7 @@ export function CandleChart({ symbol, events }: { symbol: string; events: BotEve
           <span style={{ color: "var(--text-muted)" }}>Nenhum sinal ativo agora: o robô só marca “onde entrar” quando uma estratégia dispara num candle recém-fechado. Isto não é recomendação.</span>
         )}
       </div>
+      <LatencyPanel bots={bots} screenDelayMs={stats.delayMs} spreadPct={spreadPct} />
     </section>
   );
 }

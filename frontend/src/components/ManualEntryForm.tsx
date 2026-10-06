@@ -3,6 +3,7 @@ import { apiRequest, errorText } from "../lib/api";
 import { usePolling } from "../hooks/usePolling";
 import { fmtDateTime } from "../lib/format";
 import type { ControlState } from "../types/bot-control";
+import { getLivePrice, useLivePrice } from "../lib/live-price";
 
 interface OrderRow {
   id: string;
@@ -26,6 +27,8 @@ export function ManualEntryForm({ symbol, control, editable }: { symbol: string;
   const [direction, setDirection] = useState<"LONG" | "SHORT">("LONG");
   const [interval, setInterval_] = useState<"15m" | "1h">("15m");
   const [value, setValue] = useState("500");
+  const [tolerance, setTolerance] = useState("0.15");
+  const live = useLivePrice(symbol);
   const [token, setToken] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -41,14 +44,23 @@ export function ManualEntryForm({ symbol, control, editable }: { symbol: string;
   }
   const blocked = !control ? "Estado do robô desconhecido." : control.stopAll ? "Tudo está parado (PARAR TUDO). Use Religar tudo para poder entrar." : control.disconnect || control.halt === "emergency" ? "Emergência ou conta desconectada: nenhuma entrada, nem manual." : null;
   const amount = Number(value.replace(",", "."));
-  const valid = Number.isFinite(amount) && amount >= 10;
+  const tol = Number(tolerance.replace(",", "."));
+  const tolValid = Number.isFinite(tol) && tol >= 0.01 && tol <= 5;
+  const valid = Number.isFinite(amount) && amount >= 10 && tolValid;
 
   async function submit(e: React.FormEvent) {
     e.preventDefault();
     setBusy(true);
     setError(null);
     try {
-      await apiRequest("/api/bot/paper-order", { method: "POST", token, body: { order: { symbol, direction, valueUsd: amount, interval } } });
+      // Preço REAL que você está vendo agora (do gráfico ao vivo da Binance): o robô não entra se o mercado andar contra
+      // você mais que a tolerância até a ordem sair.
+      const refPrice = getLivePrice(symbol);
+      await apiRequest("/api/bot/paper-order", {
+        method: "POST",
+        token,
+        body: { order: { symbol, direction, valueUsd: amount, interval, refPrice, maxSlippagePct: tol } },
+      });
       orders.refresh();
     } catch (err) {
       setError(errorText(err));
@@ -89,6 +101,10 @@ export function ManualEntryForm({ symbol, control, editable }: { symbol: string;
           Valor da posição (USDT)
           <input className="field-input" inputMode="decimal" value={value} onChange={(e) => setValue(e.target.value)} style={{ width: 140 }} />
         </label>
+        <label style={{ display: "flex", flexDirection: "column", gap: 4, fontSize: 12 }} title="Se o preço andar contra você mais que isto entre o clique e a execução, a ordem é recusada.">
+          Tolerância de preço (%)
+          <input className="field-input" inputMode="decimal" value={tolerance} onChange={(e) => setTolerance(e.target.value)} style={{ width: 90 }} />
+        </label>
         <label style={{ display: "flex", flexDirection: "column", gap: 4, fontSize: 12 }}>
           Senha de administrador
           <input className="field-input" type="password" autoComplete="current-password" value={token} onChange={(e) => setToken(e.target.value)} style={{ width: 170 }} />
@@ -97,7 +113,19 @@ export function ManualEntryForm({ symbol, control, editable }: { symbol: string;
           {busy ? "Enviando…" : `Enviar ${direction === "LONG" ? "compra" : "venda"}`}
         </button>
       </form>
-      {!valid && <div style={{ fontSize: 11, color: "var(--text-muted)" }}>Informe pelo menos 10 USDT (a Binance costuma exigir ~100 USDT de valor mínimo por ordem).</div>}
+      <div style={{ fontSize: 12 }}>
+        Preço agora (Binance):{" "}
+        <strong>{live && Date.now() - live.at < 5_000 ? live.price.toLocaleString("pt-BR", { maximumFractionDigits: 2 }) : "—"}</strong>
+        <span style={{ color: "var(--text-muted)" }}>
+          {" "}— vai junto com o pedido. O robô recusa se o preço andar mais de {tolValid ? tol : "?"}% contra você até executar, e também se custos +
+          atrasos medidos comerem mais da metade do alvo.
+        </span>
+      </div>
+      {!valid && (
+        <div style={{ fontSize: 11, color: "var(--text-muted)" }}>
+          Informe pelo menos 10 USDT (a Binance costuma exigir ~100 USDT por ordem) e uma tolerância entre 0,01% e 5%.
+        </div>
+      )}
       {error && (
         <div role="alert" style={{ fontSize: 12, color: "var(--bearish)" }}>
           {error}

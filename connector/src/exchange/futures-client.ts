@@ -71,6 +71,10 @@ export interface FuturesClientOptions {
   recvWindowMs?: number;
   fetchImpl?: typeof fetch;
   timeoutMs?: number;
+  /** Medição de tempos: chamado a cada resposta da Binance (ms de ida e volta). */
+  onTiming?: (method: string, path: string, ms: number, ok: boolean) => void;
+  /** Chamado a cada sincronização de relógio (relógio da Binance − local, ms). */
+  onClockOffset?: (offsetMs: number) => void;
 }
 
 type Params = Record<string, string | number | boolean | undefined>;
@@ -156,8 +160,14 @@ export class FuturesClient {
     const url = `${this.opts.baseUrl}${path}${query ? `?${query}` : ""}`;
     // Timeout: estourar = estado DESCONHECIDO (igual a erro de rede) — quem
     // chama nunca reenvia uma ordem às cegas por causa disso.
+    const t0 = performance.now();
     const resp = await this.fetchImpl(url, { method, headers, signal: AbortSignal.timeout(this.opts.timeoutMs ?? REQUEST_TIMEOUT_MS) });
     const text = await resp.text();
+    try {
+      this.opts.onTiming?.(method, path, performance.now() - t0, resp.ok);
+    } catch {
+      /* medição nunca derruba a chamada */
+    }
 
     if (!resp.ok) {
       let code: number | null = null;
@@ -208,6 +218,7 @@ export class FuturesClient {
     const after = Date.now();
     this.timeOffsetMs = serverTime - Math.round((before + after) / 2);
     this.lastSyncAt = Date.now();
+    this.opts.onClockOffset?.(this.timeOffsetMs);
     if (Math.abs(this.timeOffsetMs) > 1000) {
       logger.warn("Relógio local diverge da Binance — usando offset", { offsetMs: this.timeOffsetMs });
     }

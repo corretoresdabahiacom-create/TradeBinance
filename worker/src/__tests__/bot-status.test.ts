@@ -29,6 +29,17 @@ describe("status dos robôs", () => {
     expect(validateStatus(status({ openPositions: -1 })).ok).toBe(false);
   });
 
+  it("aceita os tempos medidos pelo connector e recusa formato errado", () => {
+    const st = { n: 10, p50: 120, p95: 300, last: 110 };
+    const lat = { clockOffsetMs: -35, signal: st, rest: st, order: { n: 0, p50: null, p95: null, last: null }, stream: st, slippage: { n: 3, p50: 0.01, p95: 0.04, last: 0.02 } };
+    const v = validateStatus(status({ latency: lat }));
+    expect(v.ok).toBe(true);
+    if (v.ok) expect(v.status.latency?.rest.p95).toBe(300);
+    expect(validateStatus(status({ latency: { ...lat, rest: { n: -1, p50: 1, p95: 1, last: 1 } } })).ok).toBe(false);
+    expect(validateStatus(status({ latency: "rápido" })).ok).toBe(false);
+    expect(validateStatus(status()).ok).toBe(true); // connector antigo, sem tempos
+  });
+
   it("guarda uma linha por robô e limita a 10", async () => {
     const s = new InMemoryBotStatusStore();
     for (let i = 0; i < 12; i++) await s.put(status({ botId: `B${i}` }) as never, 1000 + i);

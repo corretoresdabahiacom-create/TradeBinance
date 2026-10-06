@@ -15,6 +15,8 @@ export interface SizingInput {
   /** 0 = sem teto extra além de saldo × alavancagem. */
   maxPositionNotionalUsdt: number;
   riskDistance?: RiskDistanceConfig;
+  /** Custo total por unidade em % (taxas + spread + atrasos MEDIDOS). Padrão: COST_ALLOWANCE_PCT. */
+  costPct?: number;
 }
 
 export interface OrderPlan {
@@ -69,7 +71,7 @@ export function planOrder(input: SizingInput): PlanResult {
   if (!distance.ok) return { ok: false, reason: distance.reason };
 
   const perUnitRisk = Math.abs(entryPrice - Number(stopTrigger));
-  const perUnitCost = (entryPrice * COST_ALLOWANCE_PCT) / 100;
+  const perUnitCost = (entryPrice * Math.max(COST_ALLOWANCE_PCT, input.costPct ?? 0)) / 100;
   const riskBudget = (balance * input.riskPerTradePct) / 100;
   let desiredQty = riskBudget / (perUnitRisk + perUnitCost);
 

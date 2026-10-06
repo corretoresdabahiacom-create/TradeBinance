@@ -198,3 +198,15 @@ números sem formatação brasileira; erro numa seção apagava o painel inteiro
   banimento do IP). Pela ponte do Worker: 5 s (cota grátis). Sem resposta: vazio + "Binance sem resposta · Carregando…", nova tentativa em 10 s.
 - Limites físicos: a Binance não envia mais rápido que cada negócio; o monitor não mostra mais rápido que ~16 ms; REST a cada 1–5 ms
   seria bloqueado pela Binance (HTTP 429/418) e a ida e volta pela internet já leva dezenas de ms.
+
+## Tempos medidos e compensação de atrasos (2026-10-06)
+
+- `connector/src/bot/latency.ts`: amostras (300) de `signal` (fechamento→decisão), `rest`, `order` (POST /fapi/v1/order), `stream`
+  (E→chegada, com offset de relógio) e `slippage` (% pior que a referência). Publicadas no status (`latency`) e no painel.
+- Custo por entrada = taxa 0,05% + ½ spread (livro real) + deslocamento p95 = 1,65·σ₁ₘᵢₙ·√(t/60 s), com σ₁ₘᵢₙ = ATR/√(min da vela)/preço;
+  slippage p95 medido prevalece se maior. Recusa se custo > 50% do alvo; `planOrder` usa máx(0,19%, custo+0,05%); alvo antecipado em
+  máx(0, custo de saída − taxa − 0,02% do backtest). Vale para robô e manual, Paper/Testnet/Real.
+- Ciclo do robô: 1,2 s após cada fechamento de vela (antes: até 20 s). Leitura do painel a cada 2 s com o painel aberto (appSeenAt < 3 min).
+- Entrada manual: `refPrice` (último preço ao vivo, ≤ 5 s) e `maxSlippagePct` (0,01–5%, padrão 0,15%); recusa se o preço andou contra além
+  disso. Colunas novas em `manual_orders` migradas automaticamente.
+- Fora do escopo (honesto): entrada no meio da vela não é ligada para operar sem validação no histórico real (o sandbox não acessa a Binance).

@@ -149,5 +149,7 @@ CREATE TABLE IF NOT EXISTS manual_orders (
   created_at INTEGER NOT NULL,
   status TEXT NOT NULL,
   message TEXT,
-  resolved_at INTEGER
+  resolved_at INTEGER,
+  ref_price REAL,
+  max_slip_pct REAL
 );

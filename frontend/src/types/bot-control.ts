@@ -47,7 +47,17 @@ export interface BotStatusRow {
   openPositions: number;
   startedAt: number | null;
   seenAt: number;
+  /** Tempos medidos pelo connector (ms; slippage em %). */
+  latency?: LatencyInfo | null;
 }
+
+export interface LatencyStat {
+  n: number;
+  p50: number | null;
+  p95: number | null;
+  last: number | null;
+}
+export type LatencyInfo = Record<"signal" | "rest" | "order" | "stream" | "slippage", LatencyStat> & { clockOffsetMs: number | null };
 
 /** Sem aviso do connector por mais que isto = sem sinal de vida (ele avisa a cada ~30 s). */
 export const BOT_STALE_MS = 120_000;

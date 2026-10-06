@@ -3,7 +3,8 @@ import { parseSymbolRules, type SymbolRules } from "../exchange/filters";
 import { buildEligibilityReport, comboKey, type EligibilityReport } from "../backtest/runner";
 import { DEFAULT_BACKTEST_CONFIG } from "../backtest/engine";
 import { INTERVAL_MS } from "../backtest/data";
-import { closedCandlesOnly } from "../signals/indicators";
+import { averageTrueRange, closedCandlesOnly } from "../signals/indicators";
+import { fitTriggerPrice } from "../exchange/filters";
 import { ALL_STRATEGIES, strategyById } from "../signals/strategies";
 import { loadClosedCandles, loadFundingHistory } from "../backtest/data";
 import { makeFundingLookup } from "../backtest/engine";
@@ -30,8 +31,30 @@ import {
 } from "./risk";
 import { planOrder } from "./sizing";
 import { planManualEntry } from "./manual-entry";
+import { earlyTarget, estimateCosts, latency, netEdgeProblem, volPerMinuteFromAtr, type CostEstimate } from "./latency";
+import type { OrderPlan } from "./sizing";
 
 const LOOP_MS = 20_000;
+/** A Binance leva algumas centenas de ms para fechar a vela no REST: o ciclo roda logo depois disso. */
+const CLOSE_GRACE_MS = 1_200;
+/** Painel aberto há pouco (alguém olhando): o robô consulta o painel mais rápido, para a entrada manual sair logo. */
+const FAST_CONTROL_POLL_MS = 2_000;
+const APP_SEEN_FRESH_MS = 3 * 60_000;
+/** Slippage de saída que o backtest já considera (%), além da taxa. */
+const BACKTEST_EXIT_SLIPPAGE_PCT = 0.02;
+const FEE_PCT_PER_SIDE = 0.05;
+
+/** Registra os tempos reais de cada chamada à Binance (ver latency.ts). */
+const TIMING_HOOKS = {
+  onTiming: (method: string, path: string, ms: number, ok: boolean) => {
+    if (!ok) return;
+    if (method === "POST" && path === "/fapi/v1/order") latency.add("order", ms);
+    else if (method === "GET" && /^\/fapi\/v1\/(klines|depth|premiumIndex|time|ticker)/.test(path)) latency.add("rest", ms);
+  },
+  onClockOffset: (offset: number) => {
+    latency.clockOffsetMs = offset;
+  },
+};
 /** Sinal só é aceito se o candle fechou há pouco — nunca age em candle velho (ex.: após reinício). */
 const MAX_SIGNAL_AGE_MS = 120_000;
 const ELIGIBILITY_REFRESH_MS = 24 * 3_600_000;
@@ -71,11 +94,13 @@ export const STOP_POLL_WINDOW_MS = 60_000;
  *   4. Travas de risco → dimensionamento → execução protegida.
  */
 export class TradingBot {
-  private readonly market = new FuturesClient({ baseUrl: FUTURES_PROD_URL }); // dados reais p/ backtest
+  private readonly market = new FuturesClient({ baseUrl: FUTURES_PROD_URL, ...TIMING_HOOKS }); // dados reais p/ backtest
   private readonly trading: FuturesClient; // dados e ordens do modo escolhido
   private readonly executor: Executor;
   private readonly rules = new Map<string, SymbolRules>();
   private readonly lastCandle = new Map<string, number>();
+  /** Últimas velas fechadas por símbolo|tempo (volatilidade para o custo de atraso). */
+  private readonly recentCandles = new Map<string, Candle[]>();
   private readonly positions = new Map<string, ManagedPosition>();
   private readonly preparedLeverage = new Map<string, number>();
   private readonly fundingCache = new Map<string, { at: number; rate: number | undefined }>();
@@ -92,7 +117,7 @@ export class TradingBot {
   private readonly settingsSource: SettingsSource | null;
   private readonly controlSource: ControlSource | null;
   private control: ControlState = DEFAULT_CONTROL;
-  private controlTimer: ReturnType<typeof setInterval> | null = null;
+  private controlTimer: ReturnType<typeof setTimeout> | null = null;
   /** Enquanto aplica um comando de controle (fechar posições etc.), o ciclo normal espera. */
   private controlBusy = false;
   /** false = desconectado pelo aplicativo: nenhuma chamada privada à conta. */
@@ -138,6 +163,7 @@ export class TradingBot {
             baseUrl: cfg.mode === "testnet" ? cfg.testnetUrl : FUTURES_PROD_URL,
             apiKey: cfg.apiKey,
             apiSecret: cfg.apiSecret,
+            ...TIMING_HOOKS,
           });
     this.executor =
       cfg.mode === "paper"
@@ -280,7 +306,7 @@ export class TradingBot {
       }
     }
     if (this.stopRequested) return; // pediram para parar durante a inicialização
-    this.controlTimer = setInterval(() => void this.pollControl(), this.worker?.controlPollMs ?? CONTROL_POLL_MS);
+    this.scheduleControlPoll();
     this.startedAt = Date.now();
     this.running = true;
     void this.tick();
@@ -365,6 +391,7 @@ export class TradingBot {
       strategies,
       openPositions: this.positions.size,
       startedAt: this.startedAt,
+      latency: latency.snapshot(),
     };
   }
 
@@ -373,7 +400,7 @@ export class TradingBot {
     this.stopRequested = true;
     this.running = false;
     if (this.timer) clearTimeout(this.timer);
-    if (this.controlTimer) clearInterval(this.controlTimer);
+    if (this.controlTimer) clearTimeout(this.controlTimer);
     if (this.tickInFlight) await this.tickInFlight.catch(() => undefined);
   }
 
@@ -433,7 +460,15 @@ export class TradingBot {
     }
   }
 
-  private async runManualOrder(o: { symbol: string; interval: "15m" | "1h"; direction: "LONG" | "SHORT"; valueUsd: number; createdAt: number }): Promise<{ ok: boolean; message: string }> {
+  private async runManualOrder(o: {
+    symbol: string;
+    interval: "15m" | "1h";
+    direction: "LONG" | "SHORT";
+    valueUsd: number;
+    createdAt: number;
+    refPrice?: number | null;
+    maxSlippagePct?: number | null;
+  }): Promise<{ ok: boolean; message: string }> {
     if (Date.now() - o.createdAt > 120_000) return { ok: false, message: "pedido antigo (mais de 2 minutos): nada foi executado." };
     if (this.cfg.mode !== "paper") return { ok: false, message: "entrada manual só existe no modo Paper." };
     if (!this.accountReady) return { ok: false, message: "a conta demo ainda não está ligada. Tente de novo em instantes." };
@@ -461,9 +496,22 @@ export class TradingBot {
       now: Date.now(),
     });
     if (!planned.ok) return { ok: false, message: planned.reason };
-    const { plan, signal } = planned;
+    // Proteção do preço do clique: se o mercado andou contra você mais que a tolerância desde que você viu o preço, não entra.
+    if (o.refPrice && o.refPrice > 0) {
+      const tol = o.maxSlippagePct ?? 0.15;
+      const moved = ((ref - o.refPrice) / o.refPrice) * 100 * (o.direction === "LONG" ? 1 : -1);
+      if (moved > tol) {
+        return { ok: false, message: `o preço andou ${moved.toFixed(3)}% contra você desde o clique (${o.refPrice} → ${ref}); limite ${tol}%. Nada foi executado.` };
+      }
+    }
+    const costs = await this.measuredCosts(o.symbol, o.interval, ref, candles);
+    const comp = this.compensate(planned.plan, o.direction, ref, rules, costs);
+    if (!comp.ok) return { ok: false, message: `sem lucro depois dos atrasos — ${comp.reason}` };
+    const plan = comp.plan;
+    const signal = { ...planned.signal, takeProfit: Number(plan.targetTrigger) };
     const outcome = await this.executor.open(signal, plan, rules);
     if (!outcome.ok) return { ok: false, message: outcome.reason };
+    this.recordSlippage(o.direction, ref, outcome.position.entryPrice);
     registerOpen(this.risk, o.symbol);
     this.positions.set(o.symbol, outcome.position);
     this.events.emit(o.symbol, "position_opened", "info", `${signal.direction} MANUAL aberto na conta demo (${o.valueUsd.toFixed(2)} USDT, ${o.interval}).`, {
@@ -471,10 +519,15 @@ export class TradingBot {
       plan,
       reasons: signal.reasons,
       manual: true,
+      costs: { ...costs, ref },
     });
+    const tookMs = Date.now() - o.createdAt;
     return {
       ok: true,
-      message: `${signal.direction} aberto a ${outcome.position.entryPrice.toFixed(2)} · stop ${plan.stopTrigger} · alvo ${plan.targetTrigger} · tamanho ${plan.quantity}`,
+      message:
+        `${signal.direction} aberto a ${outcome.position.entryPrice.toFixed(2)} · stop ${plan.stopTrigger} · alvo ${plan.targetTrigger}` +
+        `${comp.early ? " (antecipado pelos atrasos)" : ""} · tamanho ${plan.quantity} · custos+atrasos estimados ${costs.totalPct.toFixed(3)}% · ` +
+        `pedido→execução ${(tookMs / 1000).toFixed(1)} s`,
     };
   }
 
@@ -490,6 +543,84 @@ export class TradingBot {
     } catch (err) {
       logger.warn("Não consegui devolver o resultado da entrada manual ao Worker", { error: (err as Error).message });
     }
+  }
+
+  /**
+   * Leitura do painel em cadeia: a cada 10 s normalmente; a cada 2 s enquanto alguém está com o painel aberto (a entrada
+   * manual sai em ~1–2 s em vez de ~5–10 s).
+   */
+  private scheduleControlPoll(): void {
+    if (this.stopRequested) return;
+    const fixed = this.worker?.controlPollMs;
+    const seen = this.controlSource?.appSeenAt ?? null;
+    const fast = seen !== null && Date.now() - seen < APP_SEEN_FRESH_MS;
+    const delay = fixed ?? (fast ? FAST_CONTROL_POLL_MS : CONTROL_POLL_MS);
+    this.controlTimer = setTimeout(() => {
+      void this.pollControl().finally(() => this.scheduleControlPoll());
+    }, delay);
+  }
+
+  /** Spread atual (ask − bid) em % do preço, pelo livro real. 0 se não deu para ler. */
+  private async spreadPct(symbol: string): Promise<number> {
+    try {
+      const b = await this.market.depth(symbol, 5);
+      const bid = b.bids[0]?.[0];
+      const ask = b.asks[0]?.[0];
+      if (bid > 0 && ask >= bid) return ((ask - bid) / ((ask + bid) / 2)) * 100;
+    } catch {
+      /* sem livro: spread desconhecido */
+    }
+    return 0;
+  }
+
+  /** Custos e atrasos MEDIDOS para entrar agora (taxa, spread, deslocamento do preço durante a viagem da ordem). */
+  private async measuredCosts(symbol: string, interval: string, ref: number, candles?: Candle[]): Promise<CostEstimate & { inputs: Record<string, number> }> {
+    const cs = candles ?? this.recentCandles.get(`${symbol}|${interval}`) ?? [];
+    const atr = averageTrueRange(cs.slice(-30), 14);
+    const volPctPerMin = volPerMinuteFromAtr(atr, INTERVAL_MS[interval] ?? 900_000, ref);
+    const spreadPct = await this.spreadPct(symbol);
+    const paper = this.cfg.mode === "paper";
+    // Paper: a "ordem" é a leitura do livro real (ida e volta REST). Testnet/Real: envio → resposta da ordem a mercado.
+    const entryLatencyMs = paper ? latency.p95("rest", 300) : latency.p95("order", 400);
+    // Saída: alvo/stop ficam na própria Binance (disparam lá); conta o atraso do stream. No Paper, a leitura REST.
+    const exitLatencyMs = paper ? latency.p95("rest", 300) : latency.p95("stream", 250);
+    const slip = latency.stat("slippage");
+    const measuredSlippagePct = slip.n >= 5 && slip.p95 !== null ? Math.max(0, slip.p95) : 0;
+    const costs = estimateCosts({ volPctPerMin, entryLatencyMs, exitLatencyMs, spreadPct, feePctPerSide: FEE_PCT_PER_SIDE, measuredSlippagePct });
+    return { ...costs, inputs: { volPctPerMin, entryLatencyMs, exitLatencyMs, spreadPct, measuredSlippagePct } };
+  }
+
+  /**
+   * Compensação de atrasos: recusa se o lucro esperado não cobre custos + atrasos medidos e antecipa o alvo pelo tanto que a
+   * saída pode escorregar além do que o backtest supõe ("sair antes, com lucro").
+   */
+  private compensate(plan: OrderPlan, direction: "LONG" | "SHORT", ref: number, rules: SymbolRules, costs: CostEstimate): { ok: true; plan: OrderPlan; early: boolean } | { ok: false; reason: string } {
+    const rewardPct = (Math.abs(Number(plan.targetTrigger) - ref) / ref) * 100;
+    const problem = netEdgeProblem(rewardPct, plan.riskPct, costs);
+    if (problem) return { ok: false, reason: problem };
+    const target = earlyTarget(direction, Number(plan.targetTrigger), costs, FEE_PCT_PER_SIDE, BACKTEST_EXIT_SLIPPAGE_PCT);
+    if (target === Number(plan.targetTrigger)) return { ok: true, plan, early: false };
+    const fitted = fitTriggerPrice(rules, target, "target", direction);
+    const stillAhead = direction === "LONG" ? Number(fitted) > ref : Number(fitted) < ref;
+    if (!stillAhead || fitted === plan.targetTrigger) return { ok: true, plan, early: false };
+    return { ok: true, plan: { ...plan, targetTrigger: fitted }, early: true };
+  }
+
+  private recordSlippage(direction: "LONG" | "SHORT", ref: number, fill: number): void {
+    if (ref > 0 && fill > 0) latency.add("slippage", ((fill - ref) / ref) * 100 * (direction === "LONG" ? 1 : -1));
+  }
+
+  /** Próximo ciclo: no máximo 20 s, mas logo após o fechamento de qualquer vela acompanhada (entra o quanto antes). */
+  private nextTickDelay(): number {
+    const now = this.market.serverNow();
+    let next = LOOP_MS;
+    for (const i of this.cfg.intervals) {
+      const ms = INTERVAL_MS[i];
+      if (!ms) continue;
+      const wait = Math.floor(now / ms) * ms + ms + CLOSE_GRACE_MS - now;
+      if (wait > 0 && wait < next) next = wait;
+    }
+    return Math.max(250, next);
   }
 
   /** Lê o controle no Worker e, se mudou, aplica. Nunca roda duas vezes ao mesmo tempo. */
@@ -851,7 +982,7 @@ export class TradingBot {
     } catch (err) {
       this.events.emit(this.primarySymbol, "error", "warning", `Erro no ciclo do bot: ${(err as Error).message}`);
     } finally {
-      if (this.running) this.timer = setTimeout(() => void this.tick(), LOOP_MS);
+      if (this.running) this.timer = setTimeout(() => void this.tick(), this.nextTickDelay());
     }
   }
 
@@ -862,6 +993,7 @@ export class TradingBot {
     if (candles.length === 0) return;
 
     // 1) Acompanha a posição deste símbolo, se ela pertence a este timeframe.
+    this.recentCandles.set(`${symbol}|${interval}`, candles.slice(-40));
     const pos = this.positions.get(symbol);
     if (pos && pos.interval === interval) await this.managePosition(pos, candles, now);
 
@@ -984,8 +1116,11 @@ export class TradingBot {
       return;
     }
 
+    // Tempo entre a vela fechar na Binance e o robô decidir (o robô só vê a vela depois que ela fecha).
+    latency.add("signal", this.trading.serverNow() - signal.candleCloseTime);
     const rules = this.rules.get(symbol)!;
     const [balance, ref] = await Promise.all([this.executor.balance(), this.executor.referencePrice(symbol)]);
+    const costs = await this.measuredCosts(symbol, signal.interval, ref);
     const planned = planOrder({
       direction: signal.direction,
       entryPrice: ref,
@@ -997,12 +1132,18 @@ export class TradingBot {
       maxLeverage: this.cfg.maxLeverage,
       maxPositionNotionalUsdt: this.cfg.maxPositionNotionalUsdt,
       riskDistance: DEFAULT_BACKTEST_CONFIG.riskDistance,
+      costPct: costs.totalPct + 0.05, // + slippage extra de stop, como no backtest
     });
     if (!planned.ok) {
       this.events.emit(symbol, "entry_rejected", "info", planned.reason, { strategyId: signal.strategyId });
       return;
     }
-    const plan = planned.plan;
+    const comp = this.compensate(planned.plan, signal.direction, ref, rules, costs);
+    if (!comp.ok) {
+      this.events.emit(symbol, "entry_rejected", "info", `Sem lucro depois dos atrasos: ${comp.reason}`, { strategyId: signal.strategyId, costs });
+      return;
+    }
+    const plan = comp.plan;
 
     if (this.preparedLeverage.get(symbol) !== plan.leverage) {
       await this.executor.prepareSymbol(symbol, plan.leverage);
@@ -1023,12 +1164,14 @@ export class TradingBot {
       return;
     }
 
+    this.recordSlippage(signal.direction, ref, outcome.position.entryPrice);
     registerOpen(this.risk, symbol);
     this.positions.set(symbol, outcome.position);
-    this.events.emit(symbol, "position_opened", "info", `${signal.direction} aberto com stop na exchange.`, {
+    this.events.emit(symbol, "position_opened", "info", `${signal.direction} aberto com stop na exchange.${comp.early ? " Alvo antecipado pelos atrasos medidos." : ""}`, {
       position: outcome.position,
       plan,
       reasons: signal.reasons,
+      costs: { ...costs, ref },
     });
     for (const w of outcome.warnings) this.events.emit(symbol, "protection_failed", "warning", w);
     if (outcome.exitNow) {

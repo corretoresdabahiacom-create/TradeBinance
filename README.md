@@ -43,6 +43,9 @@ O robô roda na nuvem (Railway): o computador não precisa ficar ligado. No pain
   a cada quadro); sem WebSocket, REST da Binance contínuo (~4/s, limite seguro); sem resposta, aviso e nova tentativa a cada 10 s; navegador sem acesso à Binance, ponte do Worker (`/api/binance/:symbol/klines`, só repassa a Binance). Nunca outra fonte com entradas/saídas do robô, posição aberta (entrada, stop,
   alvo) e a faixa “onde entrar” quando há sinal recente. **Entrada manual** na conta demo (Paper): compra/venda, valor em USDT e tempo
   15 min ou 1 h; stop 1,5× ATR, alvo 2× o risco; pedido vale 2 min. **Modo claro** no botão do topo (padrão escuro).
+- **Tempos e atrasos medidos** (vela→decisão, stream, ordem/consulta, slippage, Binance→tela) em “Tempos medidos”. Antes de cada entrada (robô e
+  manual, todos os modos) o robô desconta taxa + spread + deslocamento no pior caso; recusa se os custos comerem mais da metade do alvo e
+  antecipa o alvo quando a saída escorrega além do backtest. Ciclo logo após o fechamento da vela; entrada manual com preço do clique e tolerância.
 - A linha **Trabalhando agora** mostra cada robô (modo, símbolo, intervalos, estado, posições, “visto há…”).
 
 ## Avisos

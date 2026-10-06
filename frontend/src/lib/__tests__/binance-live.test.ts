@@ -58,3 +58,19 @@ describe("negócios em tempo real (aggTrade)", () => {
     expect(applyTrade([], { price: 1, qty: 1, time: 5 }, M, 10)).toEqual([]);
   });
 });
+
+import { getLivePrice, setLivePrice } from "../live-price";
+
+describe("livro (bookTicker) e preço do clique", () => {
+  it("lê melhor compra/venda e recusa livro invertido", () => {
+    const m = JSON.stringify({ stream: "btcusdt@bookTicker", data: { e: "bookTicker", E: 5, b: "65000.1", a: "65000.2", T: 4 } });
+    expect(parseStreamMessage(m)).toEqual({ kind: "book", book: { bid: 65000.1, ask: 65000.2 }, eventTime: 5 });
+    expect(parseStreamMessage(JSON.stringify({ e: "bookTicker", b: "2", a: "1" }))).toBeNull();
+  });
+  it("preço do clique só vale se for recente e do mesmo símbolo", () => {
+    setLivePrice("BTCUSDT", 65000, 1_000);
+    expect(getLivePrice("BTCUSDT", 5_000, 3_000)).toBe(65000);
+    expect(getLivePrice("BTCUSDT", 5_000, 7_000)).toBeNull();
+    expect(getLivePrice("ETHUSDT", 5_000, 3_000)).toBeNull();
+  });
+});

@@ -147,4 +147,68 @@ describe("entrada manual no robô (Paper)", () => {
     expect(events.captured.some((e) => e.type === "position_opened")).toBe(false);
     await bot.stop();
   });
+
+  it("proteção do preço do clique: mercado andou contra além da tolerância → não entra", async () => {
+    vi.stubGlobal("fetch", stubBinance(Date.now()));
+    const results: Array<{ status: string; message: string }> = [];
+    // Você viu 64.800 e clicou COMPRAR; agora está 65.000 (+0,31% contra você), tolerância 0,15%.
+    const order = { id: "order-0003", symbol: "BTCUSDT", direction: "LONG", valueUsd: 1000, interval: "15m", createdAt: Date.now(), refPrice: 64_800, maxSlippagePct: 0.15 };
+    const paper = paperRoute();
+    const fetchImpl = (async (input: string, init?: RequestInit) => {
+      const url = new URL(input);
+      const demo = await paper(url, init);
+      if (demo) return demo;
+      if (url.pathname === "/api/bot/control") return new Response(JSON.stringify({ control: { halt: "pause", disconnect: false, stopAll: false, mode: null }, updatedAt: 1, orders: results.length ? [] : [order] }));
+      if (url.pathname === "/api/ingest/paper-orders/result") {
+        results.push(JSON.parse(String(init?.body)));
+        return new Response("{}");
+      }
+      return new Response("{}", { status: 404 });
+    }) as unknown as typeof fetch;
+    const events = new Reporter();
+    const bot = new TradingBot(
+      loadBotConfig({ TRADING_MODE: "paper", BOT_SYMBOLS: "BTCUSDT", BOT_INTERVALS: "15m", BOT_STRATEGIES: "range_breakout", REQUIRE_ELIGIBILITY: "false", PAPER_START_BALANCE: "10000" }),
+      events,
+      { workerUrl: "https://worker.fake", token: "t", fetchImpl, controlPollMs: 20 }
+    );
+    await bot.start();
+    const start = Date.now();
+    while (results.length === 0 && Date.now() - start < 4000) await new Promise((r) => setTimeout(r, 10));
+    expect(results[0].status).toBe("rejected");
+    expect(results[0].message).toMatch(/andou 0\.3\d+% contra você/);
+    expect(events.captured.some((e) => e.type === "position_opened")).toBe(false);
+    await bot.stop();
+  });
+
+  it("execução manual informa custos+atrasos e o tempo do pedido até a execução", async () => {
+    vi.stubGlobal("fetch", stubBinance(Date.now()));
+    const results: Array<{ status: string; message: string }> = [];
+    const order = { id: "order-0004", symbol: "BTCUSDT", direction: "LONG", valueUsd: 1000, interval: "15m", createdAt: Date.now(), refPrice: 65_000, maxSlippagePct: 0.15 };
+    const paper = paperRoute();
+    const fetchImpl = (async (input: string, init?: RequestInit) => {
+      const url = new URL(input);
+      const demo = await paper(url, init);
+      if (demo) return demo;
+      if (url.pathname === "/api/bot/control") return new Response(JSON.stringify({ control: { halt: "pause", disconnect: false, stopAll: false, mode: null }, updatedAt: 1, orders: results.length ? [] : [order] }));
+      if (url.pathname === "/api/ingest/paper-orders/result") {
+        results.push(JSON.parse(String(init?.body)));
+        return new Response("{}");
+      }
+      return new Response("{}", { status: 404 });
+    }) as unknown as typeof fetch;
+    const events = new Reporter();
+    const bot = new TradingBot(
+      loadBotConfig({ TRADING_MODE: "paper", BOT_SYMBOLS: "BTCUSDT", BOT_INTERVALS: "15m", BOT_STRATEGIES: "range_breakout", REQUIRE_ELIGIBILITY: "false", PAPER_START_BALANCE: "10000" }),
+      events,
+      { workerUrl: "https://worker.fake", token: "t", fetchImpl, controlPollMs: 20 }
+    );
+    await bot.start();
+    const start = Date.now();
+    while (results.length === 0 && Date.now() - start < 4000) await new Promise((r) => setTimeout(r, 10));
+    expect(results[0].status, results[0].message).toBe("done");
+    expect(results[0].message).toMatch(/custos\+atrasos estimados \d+\.\d{3}% · pedido→execução \d+\.\d s/);
+    const snap = bot.snapshot();
+    expect(snap.latency.rest.n).toBeGreaterThan(0);
+    await bot.stop();
+  });
 });

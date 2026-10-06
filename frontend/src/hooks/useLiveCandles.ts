@@ -2,6 +2,8 @@ import { useEffect, useRef, useState } from "react";
 import { apiRequest } from "../lib/api";
 import { applyLiveCandle, applyTrade, BINANCE_REST, klinesToCandles, parseStreamMessage } from "../lib/binance-live";
 import { INTERVAL_MS, type ChartCandle } from "../lib/chart-overlays";
+import type { BookTop } from "../lib/binance-live";
+import { setLivePrice } from "../lib/live-price";
 
 /**
  * Velas do gráfico — SEMPRE dados oficiais da Binance Futures, o mais rápido que a Binance entrega:
@@ -44,11 +46,12 @@ export function useLiveCandles(symbol: string, interval: "15m" | "1h") {
   const [error, setError] = useState<string | null>(null);
   const [stats, setStats] = useState<LiveStats>({ perSecond: 0, delayMs: null });
   const [retry, setRetry] = useState(0);
+  const [book, setBook] = useState<BookTop | null>(null);
   const pathRef = useRef<RestPath>("direct");
 
   useEffect(() => {
     const s = symbol.toLowerCase();
-    const urls = [`${WS_HOST}/stream?streams=${s}@kline_${interval}/${s}@aggTrade`, `${WS_HOST}/ws/${s}@kline_${interval}`];
+    const urls = [`${WS_HOST}/stream?streams=${s}@kline_${interval}/${s}@aggTrade/${s}@bookTicker`, `${WS_HOST}/ws/${s}@kline_${interval}`];
     let stopped = false;
     let list: ChartCandle[] = [];
     let ws: WebSocket | null = null;
@@ -61,8 +64,10 @@ export function useLiveCandles(symbol: string, interval: "15m" | "1h") {
     let backoffUntil = 0;
     let raf = 0;
     let dirty = false;
-    let lastEvent = 0;
+    /** Atraso medido NA CHEGADA da última mensagem (chegada aqui − hora do evento na Binance). */
+    let lastDelay: number | null = null;
     let count = 0;
+    let bookNow: BookTop | null = null;
     const ctrl = new AbortController();
     setCandles(null);
     setSource("loading");
@@ -75,14 +80,16 @@ export function useLiveCandles(symbol: string, interval: "15m" | "1h") {
       dirty = false;
       setCandles(list);
       setUpdatedAt(Date.now());
+      if (bookNow) setBook(bookNow);
+      const last = list[list.length - 1];
+      if (last) setLivePrice(symbol, last.c);
     };
     const schedule = () => {
       dirty = true;
       if (!raf) raf = requestAnimationFrame(flush);
     };
     const statsTimer = setInterval(() => {
-      const delay = lastEvent ? Date.now() - lastEvent : null;
-      setStats({ perSecond: count, delayMs: delay !== null && delay > -60_000 && delay < 60_000 ? delay : null });
+      setStats({ perSecond: count, delayMs: lastDelay !== null && lastDelay > -60_000 && lastDelay < 60_000 ? lastDelay : null });
       count = 0;
     }, 1_000);
 
@@ -127,7 +134,7 @@ export function useLiveCandles(symbol: string, interval: "15m" | "1h") {
           const { rows, path } = await rest(2);
           if (!polling || stopped) break;
           list = rows.reduce((acc, c) => applyLiveCandle(acc, c, limit), list);
-          lastEvent = Date.now();
+          lastDelay = null; // REST não traz hora do evento: o atraso exibido é só o do WebSocket
           count++;
           setError(null);
           schedule();
@@ -178,8 +185,9 @@ export function useLiveCandles(symbol: string, interval: "15m" | "1h") {
         if (!e) return;
         armWatchdog();
         count++;
-        lastEvent = e.eventTime || Date.now();
-        list = e.kind === "kline" ? applyLiveCandle(list, e.candle, limit) : applyTrade(list, e.trade, intervalMs, limit);
+        if (e.eventTime) lastDelay = Date.now() - e.eventTime;
+        if (e.kind === "book") bookNow = e.book;
+        else list = e.kind === "kline" ? applyLiveCandle(list, e.candle, limit) : applyTrade(list, e.trade, intervalMs, limit);
         schedule();
       };
       sock.onclose = () => {
@@ -245,5 +253,5 @@ export function useLiveCandles(symbol: string, interval: "15m" | "1h") {
     };
   }, [symbol, interval, limit, intervalMs, retry]);
 
-  return { candles, source, restPath, updatedAt, error, stats };
+  return { candles, source, restPath, updatedAt, error, stats, book };
 }

@@ -18,6 +18,29 @@ export interface BotStatus {
   strategies: string[];
   openPositions: number;
   startedAt: number | null;
+  /** Tempos medidos pelo connector (ms; slippage em %). Opcional: connectors antigos não mandam. */
+  latency?: LatencyInfo | null;
+}
+
+export type LatencyKindName = "signal" | "rest" | "order" | "stream" | "slippage";
+export type LatencyInfo = Record<LatencyKindName, { n: number; p50: number | null; p95: number | null; last: number | null }> & { clockOffsetMs: number | null };
+const LATENCY_KEYS: LatencyKindName[] = ["signal", "rest", "order", "stream", "slippage"];
+
+function validateLatency(v: unknown): LatencyInfo | null | "invalid" {
+  if (v === undefined || v === null) return null;
+  if (typeof v !== "object" || Array.isArray(v)) return "invalid";
+  const o = v as Record<string, unknown>;
+  const n = (x: unknown) => x === null || (typeof x === "number" && Number.isFinite(x) && Math.abs(x) < 1e9);
+  const out = { clockOffsetMs: null } as LatencyInfo;
+  if (!n(o.clockOffsetMs ?? null)) return "invalid";
+  out.clockOffsetMs = (o.clockOffsetMs as number | null) ?? null;
+  for (const k of LATENCY_KEYS) {
+    const s = o[k] as Record<string, unknown> | undefined;
+    if (!s || typeof s !== "object") return "invalid";
+    if (typeof s.n !== "number" || !Number.isInteger(s.n) || s.n < 0 || s.n > 1e6 || !n(s.p50) || !n(s.p95) || !n(s.last)) return "invalid";
+    out[k] = { n: s.n, p50: s.p50 as number | null, p95: s.p95 as number | null, last: s.last as number | null };
+  }
+  return out;
 }
 
 export interface BotStatusRow extends BotStatus {
@@ -47,9 +70,11 @@ export function validateStatus(input: unknown): { ok: true; status: BotStatus } 
   if (typeof open !== "number" || !Number.isInteger(open) || open < 0 || open > 100) return { ok: false, error: "openPositions inválido." };
   const startedAt = o.startedAt;
   if (startedAt !== null && (typeof startedAt !== "number" || !Number.isFinite(startedAt) || startedAt < 0)) return { ok: false, error: "startedAt inválido." };
+  const latency = validateLatency(o.latency);
+  if (latency === "invalid") return { ok: false, error: "latency inválido." };
   return {
     ok: true,
-    status: { botId: o.botId, mode: o.mode as TradingModeName | null, state: o.state as BotState, symbols, intervals, strategies, openPositions: open, startedAt: startedAt as number | null },
+    status: { botId: o.botId, mode: o.mode as TradingModeName | null, state: o.state as BotState, symbols, intervals, strategies, openPositions: open, startedAt: startedAt as number | null, latency },
   };
 }
 

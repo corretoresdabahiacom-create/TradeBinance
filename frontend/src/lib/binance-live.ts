@@ -60,9 +60,16 @@ export interface LiveTrade {
   time: number;
 }
 
+/** Melhor compra/venda do livro (bookTicker): atualiza em tempo real a cada mudança. */
+export interface BookTop {
+  bid: number;
+  ask: number;
+}
+
 export type StreamEvent =
   | { kind: "kline"; candle: ChartCandle; eventTime: number }
-  | { kind: "trade"; trade: LiveTrade; eventTime: number };
+  | { kind: "trade"; trade: LiveTrade; eventTime: number }
+  | { kind: "book"; book: BookTop; eventTime: number };
 
 /** Lê uma mensagem do WebSocket (formato simples `/ws/...` ou combinado `/stream?streams=...`). */
 export function parseStreamMessage(raw: string): StreamEvent | null {
@@ -77,6 +84,11 @@ export function parseStreamMessage(raw: string): StreamEvent | null {
   if (d.e === "kline") {
     const c = parseKlineMessage(JSON.stringify(d));
     return c ? { kind: "kline", candle: c, eventTime: Number.isFinite(eventTime) ? eventTime : 0 } : null;
+  }
+  if (d.e === "bookTicker") {
+    const book = { bid: Number(d.b), ask: Number(d.a) };
+    if (!(book.bid > 0) || !(book.ask >= book.bid)) return null;
+    return { kind: "book", book, eventTime: Number.isFinite(eventTime) ? eventTime : Number(d.T) || 0 };
   }
   if (d.e === "aggTrade") {
     const trade = { price: Number(d.p), qty: Number(d.q), time: Number(d.T) };

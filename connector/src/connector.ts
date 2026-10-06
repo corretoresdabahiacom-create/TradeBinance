@@ -16,6 +16,7 @@ import { loadBotConfig, type TradingMode } from "./bot/config";
 import { ControlSource, type ControlState } from "./bot/control";
 import { EventReporter } from "./bot/events";
 import { TradingBot } from "./bot/bot";
+import { latency } from "./bot/latency";
 import { Notifier } from "./notify/notifier";
 import { loadNotifyConfig } from "./notify/config";
 
@@ -188,6 +189,13 @@ function handleMessage(raw: WebSocket.RawData): void {
       error: err instanceof Error ? err.message : String(err),
     });
     return;
+  }
+
+  // Atraso real do stream: hora do evento na Binance → chegada aqui (descontada a diferença de relógio, quando conhecida).
+  const eventTime = (parsed as unknown as { E?: number }).E;
+  if (typeof eventTime === "number") {
+    const d = Date.now() + (latency.clockOffsetMs ?? 0) - eventTime;
+    if (d > -5_000 && d < 60_000) latency.add("stream", Math.max(0, d));
   }
 
   const result = tracker.next(parsed.a, trade.tradeId);
@@ -398,6 +406,7 @@ async function postStatus(): Promise<void> {
         strategies: [] as string[],
         openPositions: 0,
         startedAt: null,
+        latency: latency.snapshot(),
       };
   // Parado: um único aviso "parei" (para o painel confirmar) e depois silêncio.
   if (snap.state === "stopped") {

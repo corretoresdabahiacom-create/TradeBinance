@@ -20,6 +20,9 @@ describe("entrada manual na conta demo", () => {
     expect(validateNewOrder({ ...good, interval: "4h" }).ok).toBe(false);
     expect(validateNewOrder({ ...good, direction: "BUY" }).ok).toBe(false);
     expect(validateNewOrder({ ...good, symbol: "btc;" }).ok).toBe(false);
+    expect(validateNewOrder({ ...good, refPrice: 65000, maxSlippagePct: 0.15 }).ok).toBe(true);
+    expect(validateNewOrder({ ...good, refPrice: -1 }).ok).toBe(false);
+    expect(validateNewOrder({ ...good, maxSlippagePct: 9 }).ok).toBe(false);
     expect(validateResult({ id: "abcdefgh-1", status: "done", message: "ok" }).ok).toBe(true);
     expect(validateResult({ id: "x", status: "done", message: "ok" }).ok).toBe(false);
   });
@@ -27,10 +30,11 @@ describe("entrada manual na conta demo", () => {
   it("fluxo: painel pede (ADMIN) → robô vê no controle → robô responde (INGEST) → painel lista", async () => {
     await setControl({ halt: "none", disconnect: false, stopAll: false, mode: null });
     expect((await postOrder(good, "ing")).status).toBe(401); // INGEST não pode pedir entrada
-    const created = (await (await postOrder(good)).json()) as { order: { id: string; status: string } };
+    const created = (await (await postOrder({ ...good, refPrice: 65000.5, maxSlippagePct: 0.2 })).json()) as { order: { id: string; status: string } };
     expect(created.order.status).toBe("pending");
-    const ctl = (await (await worker.fetch(req("/api/bot/control", { headers: as("ing") }), env)).json()) as { orders: Array<{ id: string; valueUsd: number }> };
+    const ctl = (await (await worker.fetch(req("/api/bot/control", { headers: as("ing") }), env)).json()) as { orders: Array<{ id: string; valueUsd: number; refPrice?: number }> };
     expect(ctl.orders.map((o) => o.id)).toContain(created.order.id);
+    expect(ctl.orders.find((o) => o.id === created.order.id)).toMatchObject({ refPrice: 65000.5, maxSlippagePct: 0.2 });
     // painel (READ/ADMIN) não pode dar o resultado
     const denied = await worker.fetch(req("/api/ingest/paper-orders/result", { method: "POST", headers: as("adm"), body: JSON.stringify({ id: created.order.id, status: "done", message: "x" }) }), env);
     expect(denied.status).toBe(401);

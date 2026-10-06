@@ -117,7 +117,7 @@ export function MarketDashboardPage({ symbol = "BTCUSDT" }: MarketDashboardPageP
         </SectionBoundary>
 
         <SectionBoundary name="gráfico de velas">
-          <CandleChart symbol={symbol} events={botEvents} />
+          <CandleChart symbol={symbol} events={botEvents} bots={botControl.bots} />
         </SectionBoundary>
 
         {(botControl.control?.mode ?? "paper") === "paper" && (
