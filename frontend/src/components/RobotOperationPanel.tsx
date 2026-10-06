@@ -30,6 +30,7 @@ export function RobotOperationPanel({ settings, saveSettings, control, saveContr
   const [pwd, setPwd] = useState("");
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
+  const [confirmOff, setConfirmOff] = useState(false);
 
   // Configuração nova vinda do Worker (outra aba/aparelho): atualiza os campos.
   const opKey = JSON.stringify(op);
@@ -78,6 +79,15 @@ export function RobotOperationPanel({ settings, saveSettings, control, saveContr
       return r.ok ? { ok: true } : { ok: false, error: r.error };
     }, start ? "Robô iniciado. Ele confirma em até ~10 s." : "Robô finalizado: não abre mais operações (as abertas seguem com stop).");
 
+  /** Robô parado: desconecta a conta E para a coleta/envio de dados (é o PARAR TUDO). */
+  const disconnectAll = () =>
+    run(async () => {
+      if (!control) return { ok: false, error: "Estado do robô ainda não carregou." };
+      const r = await saveControl({ ...control, halt: "emergency", disconnect: true, stopAll: true }, token);
+      if (r.ok) setConfirmOff(false);
+      return r.ok ? { ok: true } : { ok: false, error: r.error };
+    }, "Conta desconectada e envio de dados parado. Para voltar: Religar tudo na barra de controle (volta pausado).");
+
   const saveOp = () =>
     run(async () => {
       if (!settings) return { ok: false, error: "Configuração ainda não carregou." };
@@ -98,7 +108,40 @@ export function RobotOperationPanel({ settings, saveSettings, control, saveContr
         <button type="button" className="btn" disabled={!editable || busy || !control || control.stopAll || !running} onClick={() => void startStop(false)} style={{ minWidth: 150 }}>
           ■ Finalizar robô
         </button>
+        {control && !running && !control.stopAll && !confirmOff && (
+          <button
+            type="button"
+            className="btn"
+            disabled={!editable || busy}
+            onClick={() => setConfirmOff(true)}
+            style={{ borderColor: "var(--bearish)", color: "var(--bearish)", fontWeight: 600 }}
+            title="Sai da conta da Binance e para de coletar e enviar dados (Railway → painel)."
+          >
+            🔌 Desconectar conta
+          </button>
+        )}
+        {control?.stopAll && (
+          <span style={{ fontSize: 12, fontWeight: 600, color: "var(--text-muted)", alignSelf: "center" }}>🔌 Conta desconectada · envio de dados parado</span>
+        )}
       </div>
+      {confirmOff && control && !control.stopAll && (
+        <div role="alertdialog" aria-label="Confirmar desconexão" style={{ display: "flex", flexDirection: "column", gap: 6, padding: 10, border: "1px solid var(--bearish)", borderRadius: "var(--radius)" }}>
+          <strong style={{ fontSize: 13 }}>Desconectar a conta e parar o envio de dados?</strong>
+          <span style={{ fontSize: 12, color: "var(--text-muted)" }}>
+            O robô fecha as posições que ele abriu, sai da conta da Binance, para de ler velas e de enviar dados ao painel. Depois de 1 minuto ele
+            também para de consultar o painel. Para voltar: Religar tudo (volta pausado) e, se passou de 1 min, reiniciar o serviço no Railway.
+          </span>
+          <div style={{ display: "flex", gap: 6 }}>
+            <button type="button" className="btn" disabled={busy || !token} onClick={() => void disconnectAll()} style={{ background: "var(--bearish)", borderColor: "var(--bearish)", color: "#fff", fontWeight: 600 }}>
+              {busy ? "Desconectando…" : "Desconectar e parar envio"}
+            </button>
+            <button type="button" className="btn" onClick={() => setConfirmOff(false)} disabled={busy}>
+              Cancelar
+            </button>
+          </div>
+          {!token && <span style={{ fontSize: 11, color: "var(--text-muted)" }}>Destrave (30 min) ou digite a senha abaixo.</span>}
+        </div>
+      )}
 
       <div style={{ display: "flex", gap: 12, flexWrap: "wrap", alignItems: "flex-end" }}>
         <label style={{ display: "flex", flexDirection: "column", gap: 4, fontSize: 12 }}>

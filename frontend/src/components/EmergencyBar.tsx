@@ -58,7 +58,7 @@ const ACTIONS: Record<Action, ActionSpec> = {
     label: "Desconectar conta",
     next: (c) => ({ ...c, halt: "emergency", disconnect: true, stopAll: false }),
     title: "Desconectar a conta da Binance",
-    text: "Faz a emergência (bloqueia e fecha as posições do robô) e depois o robô PARA de usar a sua conta: nenhuma consulta de saldo, nenhuma ordem. Ele continua só observando o mercado. Para cortar de vez, revogue também a chave em Binance → Gerenciamento de API.",
+    text: "Faz a emergência (bloqueia e fecha as posições do robô) e depois o robô PARA de usar a sua conta: nenhuma consulta de saldo, nenhuma ordem. Ele CONTINUA coletando o mercado e enviando dados ao painel. Para sair da conta E parar o envio de dados, use PARAR TUDO. Para cortar de vez, revogue também a chave em Binance → Gerenciamento de API.",
     confirm: "Desconectar conta",
     danger: true,
   },
@@ -66,7 +66,7 @@ const ACTIONS: Record<Action, ActionSpec> = {
     label: "PARAR TUDO",
     next: (c) => ({ ...c, halt: "emergency", disconnect: true, stopAll: true }),
     title: "Parar tudo",
-    text: "Todos os robôs ligados a este painel: fecham as posições que eles abriram, largam a conta da Binance, param de ler candles e de coletar o mercado, e deixam de enviar dados ao Worker. Só continuam consultando este painel (a cada ~10 s) para saber quando religar. Posições abertas por você na Binance não são tocadas (ficam só com o stop). A coleta de dados do mercado fica com um buraco no período parado.",
+    text: "Todos os robôs ligados a este painel: fecham as posições que eles abriram, SAEM da conta da Binance (desconectam), param de ler candles e de coletar o mercado, e deixam de enviar dados (Railway → Worker). Consultam este painel só por 1 minuto e depois param de perguntar. Posições abertas por você na Binance não são tocadas (ficam só com o stop). A coleta de dados do mercado fica com um buraco no período parado.",
     confirm: "Parar tudo",
     danger: true,
   },
@@ -199,7 +199,15 @@ export function EmergencyBar({ control, bots, updatedAt, editable, loadError, ev
                 : "Nenhum bloqueio já acionado."}
           </span>
         </div>
-        <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+        <div style={{ display: "flex", gap: 6, flexWrap: "wrap", alignItems: "center" }}>
+          {control?.stopAll && (
+            <span
+              title="Com PARAR TUDO a conta já está desconectada e o Railway não envia mais dados."
+              style={{ fontSize: 12, fontWeight: 600, padding: "4px 10px", border: "1px solid var(--border)", borderRadius: 999, color: "var(--text-muted)" }}
+            >
+              🔌 Conta desconectada · envio de dados parado
+            </span>
+          )}
           {visible.map((a) => (
             <button
               key={a}
