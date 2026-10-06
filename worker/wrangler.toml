@@ -17,7 +17,7 @@ compatibility_date = "2024-09-23"
 [[d1_databases]]
 binding = "DB"
 database_name = "trade-binance-db"
-database_id = "COLE-AQUI-O-DATABASE-ID"
+database_id = "15ced12e-006d-49f9-8b37-9cff127f5d68"
 
 # ── Segredos (nunca neste arquivo) ───────────────────────────────────────
 #   npx wrangler secret put INGEST_TOKEN   (mesmo valor no connector)
