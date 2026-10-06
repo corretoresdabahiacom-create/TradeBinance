@@ -10,9 +10,9 @@ const PAD = { l: 8, r: 100, t: 10, b: 22 };
 const VOL_H = 56;
 
 const SOURCE_TEXT: Record<LiveSource, string> = {
-  ws: "AO VIVO · Binance",
-  poll: "Binance · atualiza a cada 3 s",
-  loading: "conectando à Binance…",
+  ws: "AO VIVO · Binance · cada negócio",
+  poll: "Binance · REST ~4×/s",
+  loading: "Carregando…",
   error: "Binance sem resposta",
 };
 
@@ -26,7 +26,7 @@ const price = (v: number) => fmtNum(v, v >= 1000 ? 1 : 4, 0);
 export function CandleChart({ symbol, events }: { symbol: string; events: BotEvent[] | null }) {
   const [interval, setInterval_] = useState<"15m" | "1h">("15m");
   const [hover, setHover] = useState<number | null>(null);
-  const { candles, error, updatedAt, source, restPath } = useLiveCandles(symbol, interval);
+  const { candles, error, updatedAt, source, restPath, stats } = useLiveCandles(symbol, interval);
   const ov = useMemo(() => (candles ? buildOverlays(events ?? [], symbol, interval, candles, Date.now()) : null), [events, symbol, interval, candles]);
 
   const geo = useMemo(() => {
@@ -73,7 +73,7 @@ export function CandleChart({ symbol, events }: { symbol: string; events: BotEve
           style={{ color: source === "ws" ? "var(--bullish)" : source === "error" ? "var(--bearish)" : "var(--text-muted)", border: "1px solid currentColor", borderRadius: 999, padding: "1px 8px" }}
         >
           {source === "ws" ? "● " : ""}
-          {SOURCE_TEXT[source]}
+          {source === "poll" && restPath === "worker" ? "Binance · via Worker a cada 5 s" : SOURCE_TEXT[source]}
         </span>
       </strong>
       <div role="group" aria-label="Tempo gráfico" style={{ display: "flex", gap: 6 }}>
@@ -86,13 +86,13 @@ export function CandleChart({ symbol, events }: { symbol: string; events: BotEve
     </div>
   );
 
-  if (error && !candles) {
+  if (source === "error" && !candles) {
     return (
       <section className="card" aria-label="Gráfico de velas" style={{ padding: 12, display: "flex", flexDirection: "column", gap: 8 }}>
         {head}
         <div className="no-data" style={{ padding: 12, borderRadius: "var(--radius)", fontSize: 12 }}>
-          A Binance não respondeu ({error}) — nem direto do navegador nem pela ponte do Worker. O gráfico mostra só dados reais da Binance, então
-          fica vazio até ela responder; nova tentativa automática a cada 15 s.
+          <strong>Binance sem resposta.</strong> Carregando… ({error}). O gráfico mostra só dados reais da Binance, então fica vazio até ela
+          responder — nova tentativa automática a cada 10 s.
         </div>
       </section>
     );
@@ -102,7 +102,7 @@ export function CandleChart({ symbol, events }: { symbol: string; events: BotEve
       <section className="card" aria-label="Gráfico de velas" style={{ padding: 12, display: "flex", flexDirection: "column", gap: 8 }}>
         {head}
         <div className="no-data" style={{ padding: 12, borderRadius: "var(--radius)", fontSize: 12 }}>
-          Carregando velas da Binance…
+          Carregando…
         </div>
       </section>
     );
@@ -150,8 +150,10 @@ export function CandleChart({ symbol, events }: { symbol: string; events: BotEve
         ) : (
           <>
             Último preço <strong style={{ color: "var(--text)" }}>{price(last.c)}</strong>
-            {updatedAt && ` · atualizado às ${new Date(updatedAt).toLocaleTimeString("pt-BR")}`}
-            {error && " · (falha ao atualizar; mostrando o último dado bom)"}
+            {updatedAt && ` · atualizado às ${new Date(updatedAt).toLocaleTimeString("pt-BR")}.${String(updatedAt % 1000).padStart(3, "0")}`}
+            {` · ${stats.perSecond} atualizações/s`}
+            {stats.delayMs !== null && ` · atraso ~${Math.max(0, stats.delayMs)} ms`}
+            {error && source !== "ws" && ` · (${error}; mostrando o último dado real)`}
           </>
         )}
       </div>

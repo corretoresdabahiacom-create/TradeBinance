@@ -189,3 +189,12 @@ números sem formatação brasileira; erro numa seção apagava o painel inteiro
   REST `/fapi/v1/klines` a cada 3 s; navegador sem acesso à Binance, ponte `GET /api/binance/:symbol/klines` (READ_TOKEN, símbolo em
   ALLOWED_SYMBOLS, tempos 1m–4h, até 200 velas) que repassa a resposta da Binance sem alterar. Sem resposta por nenhum caminho: gráfico vazio
   com aviso e nova tentativa a cada 15 s.
+
+## Gráfico: velocidade máxima da Binance (2026-10-06)
+
+- WebSocket combinado `kline_<tf>` + `aggTrade`: cada negócio move a vela; desenho por `requestAnimationFrame`. Reconexão 0/0,5/1/2/5 s
+  alternando `/stream` e `/ws`, vigia de 5 s sem mensagem, reconecta em `online`/aba visível, não fecha com a aba escondida.
+- Sem WebSocket: REST encadeado com 250 ms mínimos (≈240 de peso/min, ~10% do limite de 2400); 429/418 respeitam Retry-After (evita
+  banimento do IP). Pela ponte do Worker: 5 s (cota grátis). Sem resposta: vazio + "Binance sem resposta · Carregando…", nova tentativa em 10 s.
+- Limites físicos: a Binance não envia mais rápido que cada negócio; o monitor não mostra mais rápido que ~16 ms; REST a cada 1–5 ms
+  seria bloqueado pela Binance (HTTP 429/418) e a ida e volta pela internet já leva dezenas de ms.

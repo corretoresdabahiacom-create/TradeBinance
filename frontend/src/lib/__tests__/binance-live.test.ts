@@ -33,3 +33,28 @@ describe("dados ao vivo da Binance", () => {
     expect(next[0].closed).toBe(true);
   });
 });
+
+import { applyTrade, parseStreamMessage } from "../binance-live";
+
+describe("negócios em tempo real (aggTrade)", () => {
+  const M = 900_000;
+  const base = [{ t: 0, o: 100, h: 101, l: 99, c: 100, v: 5, closed: true }, { t: M, o: 100, h: 102, l: 98, c: 101, v: 3, closed: false }];
+  it("lê o formato combinado e o simples", () => {
+    const comb = JSON.stringify({ stream: "btcusdt@aggTrade", data: { e: "aggTrade", E: 123, p: "101.5", q: "0.2", T: M + 10 } });
+    expect(parseStreamMessage(comb)).toEqual({ kind: "trade", trade: { price: 101.5, qty: 0.2, time: M + 10 }, eventTime: 123 });
+    const k = JSON.stringify({ e: "kline", E: 9, k: { t: M, o: "1", h: "2", l: "1", c: "2", v: "1", x: false } });
+    expect(parseStreamMessage(k)?.kind).toBe("kline");
+    expect(parseStreamMessage(JSON.stringify({ data: { e: "aggTrade", p: "x", q: "1", T: 1 } }))).toBeNull();
+    expect(parseStreamMessage("lixo")).toBeNull();
+  });
+  it("move a vela atual a cada negócio e abre a próxima no horário certo", () => {
+    const a = applyTrade(base, { price: 103, qty: 1, time: M + 5 }, M, 10);
+    expect(a[1]).toMatchObject({ c: 103, h: 103, l: 98, v: 4 });
+    const b = applyTrade(a, { price: 97, qty: 2, time: 2 * M + 1 }, M, 10);
+    expect(b).toHaveLength(3);
+    expect(b[1].closed).toBe(true);
+    expect(b[2]).toMatchObject({ t: 2 * M, o: 97, h: 97, l: 97, c: 97, v: 2, closed: false });
+    expect(applyTrade(b, { price: 1, qty: 1, time: 5 }, M, 10)).toBe(b); // atrasado: ignorado
+    expect(applyTrade([], { price: 1, qty: 1, time: 5 }, M, 10)).toEqual([]);
+  });
+});

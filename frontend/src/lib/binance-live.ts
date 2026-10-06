@@ -51,3 +51,56 @@ export function applyLiveCandle(list: ChartCandle[], c: ChartCandle, max: number
   copy[i] = c;
   return copy;
 }
+
+/** Negócio agregado (aggTrade) da Binance: chega a CADA negócio, sem intervalo fixo. */
+export interface LiveTrade {
+  price: number;
+  qty: number;
+  /** Hora do negócio na Binance (ms). */
+  time: number;
+}
+
+export type StreamEvent =
+  | { kind: "kline"; candle: ChartCandle; eventTime: number }
+  | { kind: "trade"; trade: LiveTrade; eventTime: number };
+
+/** Lê uma mensagem do WebSocket (formato simples `/ws/...` ou combinado `/stream?streams=...`). */
+export function parseStreamMessage(raw: string): StreamEvent | null {
+  let m: Record<string, unknown>;
+  try {
+    m = JSON.parse(raw) as Record<string, unknown>;
+  } catch {
+    return null;
+  }
+  const d = (typeof m.data === "object" && m.data !== null ? m.data : m) as Record<string, unknown>;
+  const eventTime = Number(d.E);
+  if (d.e === "kline") {
+    const c = parseKlineMessage(JSON.stringify(d));
+    return c ? { kind: "kline", candle: c, eventTime: Number.isFinite(eventTime) ? eventTime : 0 } : null;
+  }
+  if (d.e === "aggTrade") {
+    const trade = { price: Number(d.p), qty: Number(d.q), time: Number(d.T) };
+    if (!(trade.price > 0) || !(trade.qty >= 0) || !Number.isFinite(trade.time)) return null;
+    return { kind: "trade", trade, eventTime: Number.isFinite(eventTime) ? eventTime : trade.time };
+  }
+  return null;
+}
+
+/**
+ * Aplica um negócio à vela do seu horário: fechamento = preço do negócio, máxima/mínima e volume ajustados. Se o negócio
+ * abre um horário novo, começa a vela nova com ele. A próxima mensagem de kline da Binance confirma/corrige os valores.
+ */
+export function applyTrade(list: ChartCandle[], t: LiveTrade, intervalMs: number, max: number): ChartCandle[] {
+  if (list.length === 0) return list; // sem histórico ainda: espera as velas oficiais
+  const last = list[list.length - 1];
+  const start = Math.floor(t.time / intervalMs) * intervalMs;
+  if (start === last.t) {
+    const upd: ChartCandle = { ...last, c: t.price, h: Math.max(last.h, t.price), l: Math.min(last.l, t.price), v: last.v + t.qty };
+    return [...list.slice(0, -1), upd];
+  }
+  if (start > last.t) {
+    const fresh: ChartCandle = { t: start, o: t.price, h: t.price, l: t.price, c: t.price, v: t.qty, closed: false };
+    return [...list.slice(0, -1), { ...last, closed: true }, fresh].slice(-max);
+  }
+  return list; // negócio atrasado de uma vela já fechada: a kline oficial já cobre
+}

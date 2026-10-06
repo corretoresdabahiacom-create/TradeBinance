@@ -39,8 +39,8 @@ O robô roda na nuvem (Railway): o computador não precisa ficar ligado. No pain
 - **Paper = conta demo**: saldo virtual persistente (no Worker), entradas/saídas pelo livro de ofertas real, taxa 0,05%/lado,
   margem isolada com liquidação aproximada, funding real a cada 8 h, posições restauradas após reinício. Limites: sem fila de
   ordens/latência real, funding com preço do candle. “Zerar conta demo” só com PARAR TUDO.
-- **Gráfico de velas** (15 min / 1 h) SEMPRE com dados oficiais da Binance Futures: WebSocket em tempo real; sem WebSocket, REST da
-  Binance a cada 3 s; navegador sem acesso à Binance, ponte do Worker (`/api/binance/:symbol/klines`, só repassa a Binance). Nunca outra fonte com entradas/saídas do robô, posição aberta (entrada, stop,
+- **Gráfico de velas** (15 min / 1 h) SEMPRE com dados oficiais da Binance Futures: WebSocket kline + aggTrade (cada negócio, redesenho
+  a cada quadro); sem WebSocket, REST da Binance contínuo (~4/s, limite seguro); sem resposta, aviso e nova tentativa a cada 10 s; navegador sem acesso à Binance, ponte do Worker (`/api/binance/:symbol/klines`, só repassa a Binance). Nunca outra fonte com entradas/saídas do robô, posição aberta (entrada, stop,
   alvo) e a faixa “onde entrar” quando há sinal recente. **Entrada manual** na conta demo (Paper): compra/venda, valor em USDT e tempo
   15 min ou 1 h; stop 1,5× ATR, alvo 2× o risco; pedido vale 2 min. **Modo claro** no botão do topo (padrão escuro).
 - A linha **Trabalhando agora** mostra cada robô (modo, símbolo, intervalos, estado, posições, “visto há…”).

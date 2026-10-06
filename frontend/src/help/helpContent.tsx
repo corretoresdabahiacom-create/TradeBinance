@@ -783,11 +783,11 @@ export const HELP_SECTIONS: Array<HelpSection & { group: (typeof HELP_GROUPS)[nu
     body: (
       <>
         <p>
-          <strong>Gráfico de velas:</strong> velas de 15 minutos ou 1 hora <strong>sempre oficiais da Binance Futures</strong> (fapi.binance.com,
-          dados públicos, sem chave). Tempo real pelo WebSocket da Binance (selo “● AO VIVO · Binance”); se o WebSocket não abrir no seu
-          navegador, o REST da Binance a cada 3 s; se o navegador não alcançar a Binance, o histórico vem pela ponte do Worker, que só repassa a
-          resposta da Binance. Se a Binance não responder por nenhum caminho, o gráfico fica vazio com o aviso “Binance sem resposta” — nunca
-          mostra dado de outra fonte. Os triângulos <strong>▲/▼</strong> são entradas compradas/vendidas (do robô ou manuais) e os losangos{" "}
+          <strong>Gráfico de velas:</strong> sempre dados oficiais da Binance Futures. (1) WebSocket da Binance com vela + <strong>cada negócio</strong>{" "}
+          no instante em que acontece (selo “● AO VIVO · Binance · cada negócio”); a tela redesenha a cada quadro (~16 ms) e mostra quantas
+          atualizações/s chegam e o atraso aproximado. Reconecta na hora se cair. (2) Sem WebSocket: REST da Binance em sequência, ~4 vezes por
+          segundo — o máximo seguro (mais rápido a Binance bloqueia o IP); sem acesso direto, pela ponte do Worker a cada 5 s. (3) Sem resposta:
+          gráfico vazio, “Binance sem resposta · Carregando…” e nova tentativa a cada 10 s. Os triângulos <strong>▲/▼</strong> são entradas compradas/vendidas (do robô ou manuais) e os losangos{" "}
           <strong>◆/◇</strong> são saídas no lucro/prejuízo. Com posição aberta aparecem entrada, stop e alvo. Quando uma estratégia dispara num candle
           recém-fechado, a faixa <strong>ENTRAR / stop / alvo</strong> mostra “onde entrar”; se o sinal não passou no backtest de elegibilidade, o
           robô não opera e a faixa é só informativa. Não é recomendação.

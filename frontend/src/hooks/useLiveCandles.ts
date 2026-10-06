@@ -1,72 +1,114 @@
 import { useEffect, useRef, useState } from "react";
 import { apiRequest } from "../lib/api";
-import { applyLiveCandle, BINANCE_REST, BINANCE_WS, klinesToCandles, parseKlineMessage } from "../lib/binance-live";
-import type { ChartCandle } from "../lib/chart-overlays";
+import { applyLiveCandle, applyTrade, BINANCE_REST, klinesToCandles, parseStreamMessage } from "../lib/binance-live";
+import { INTERVAL_MS, type ChartCandle } from "../lib/chart-overlays";
 
 /**
- * De onde vêm as velas — SEMPRE da Binance Futures (dados oficiais, nunca simulados nem recalculados):
- *  - "ws": WebSocket público da Binance, tempo real (várias atualizações por segundo);
- *  - "poll": WebSocket indisponível neste navegador → REST da Binance a cada 3 s;
- *  - "loading" / "error": carregando / a Binance não respondeu por nenhum caminho (nada é mostrado no lugar).
+ * Velas do gráfico — SEMPRE dados oficiais da Binance Futures, o mais rápido que a Binance entrega:
+ *
+ *  1. WebSocket (fstream.binance.com), formato combinado: kline (vela oficial) + aggTrade (CADA negócio, no instante em que
+ *     acontece). O preço/vela se move a cada negócio; a tela redesenha a cada quadro (~16 ms, o limite do monitor).
+ *     Reconexão imediata (0 → 0,5 → 1 → 2 → 5 s, alternando endereços), vigia de silêncio (5 s sem mensagem = reconecta),
+ *     reconecta ao voltar a rede/aba e NÃO fecha com a aba escondida.
+ *  2. Sem WebSocket: REST da Binance em sequência contínua — cada pedido sai assim que o anterior responde, com no mínimo
+ *     250 ms entre eles (≈4 por segundo, ~10% do limite de uso da Binance). Mais rápido que isso a Binance bloqueia o IP
+ *     (HTTP 429/418). Se o navegador não alcança a Binance, o REST vai pela ponte do Worker a cada 5 s (cota do plano grátis).
+ *  3. Sem resposta por nenhum caminho: nada no gráfico, aviso "Binance sem resposta" e nova tentativa a cada 10 s.
  */
 export type LiveSource = "ws" | "poll" | "loading" | "error";
-/** Caminho do REST: direto do navegador ou pela ponte do Worker (que só repassa a resposta da Binance). */
 export type RestPath = "direct" | "worker";
 
-const POLL_MS = 3_000;
-const WS_ATTEMPTS_BEFORE_POLL = 2;
+const MIN_DIRECT_GAP_MS = 250;
+const WORKER_GAP_MS = 5_000;
+const SILENCE_MS = 5_000;
+const RETRY_ERROR_MS = 10_000;
+const WS_BACKOFF = [0, 500, 1_000, 2_000, 5_000];
+const WS_HOST = "wss://fstream.binance.com";
 
-async function fetchDirect(symbol: string, interval: string, limit: number, signal: AbortSignal): Promise<unknown> {
-  const r = await fetch(`${BINANCE_REST}/fapi/v1/klines?symbol=${encodeURIComponent(symbol)}&interval=${interval}&limit=${limit}`, { signal });
-  if (!r.ok) throw new Error(`Binance HTTP ${r.status}`);
-  return r.json();
-}
+const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 
-async function fetchViaWorker(symbol: string, interval: string, limit: number, signal: AbortSignal): Promise<unknown> {
-  return apiRequest<unknown>(`/api/binance/${symbol}/klines`, { signal, params: { interval, limit } });
+export interface LiveStats {
+  /** Mensagens recebidas no último segundo (negócios + velas). */
+  perSecond: number;
+  /** Diferença entre o relógio deste aparelho e a hora do evento na Binance (ms). Aproximada. */
+  delayMs: number | null;
 }
 
 export function useLiveCandles(symbol: string, interval: "15m" | "1h") {
   const limit = interval === "1h" ? 72 : 96;
+  const intervalMs = INTERVAL_MS[interval];
   const [candles, setCandles] = useState<ChartCandle[] | null>(null);
   const [source, setSource] = useState<LiveSource>("loading");
   const [restPath, setRestPath] = useState<RestPath>("direct");
   const [updatedAt, setUpdatedAt] = useState<number | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [visible, setVisible] = useState(() => typeof document === "undefined" || document.visibilityState !== "hidden");
+  const [stats, setStats] = useState<LiveStats>({ perSecond: 0, delayMs: null });
   const [retry, setRetry] = useState(0);
   const pathRef = useRef<RestPath>("direct");
 
   useEffect(() => {
-    const onVis = () => setVisible(document.visibilityState !== "hidden");
-    document.addEventListener("visibilitychange", onVis);
-    return () => document.removeEventListener("visibilitychange", onVis);
-  }, []);
-
-  useEffect(() => {
-    if (!visible) return; // aba escondida: nenhuma conexão aberta
-    let ws: WebSocket | null = null;
+    const s = symbol.toLowerCase();
+    const urls = [`${WS_HOST}/stream?streams=${s}@kline_${interval}/${s}@aggTrade`, `${WS_HOST}/ws/${s}@kline_${interval}`];
     let stopped = false;
-    let wsFails = 0;
+    let list: ChartCandle[] = [];
+    let ws: WebSocket | null = null;
+    let wsTry = 0;
     let wsTimer: ReturnType<typeof setTimeout> | undefined;
-    let pollTimer: ReturnType<typeof setInterval> | undefined;
+    let watchdog: ReturnType<typeof setTimeout> | undefined;
+    let pollStarter: ReturnType<typeof setTimeout> | undefined;
+    let retryTimer: ReturnType<typeof setTimeout> | undefined;
+    let polling = false;
+    let backoffUntil = 0;
+    let raf = 0;
+    let dirty = false;
+    let lastEvent = 0;
+    let count = 0;
     const ctrl = new AbortController();
     setCandles(null);
     setSource("loading");
     setError(null);
 
-    /** REST da Binance: tenta direto; se o navegador não alcança a Binance, usa a ponte do Worker. */
-    const rest = async (n: number): Promise<ChartCandle[]> => {
+    // ── desenho: no máximo uma vez por quadro, com tudo o que chegou desde o anterior ──
+    const flush = () => {
+      raf = 0;
+      if (!dirty || stopped) return;
+      dirty = false;
+      setCandles(list);
+      setUpdatedAt(Date.now());
+    };
+    const schedule = () => {
+      dirty = true;
+      if (!raf) raf = requestAnimationFrame(flush);
+    };
+    const statsTimer = setInterval(() => {
+      const delay = lastEvent ? Date.now() - lastEvent : null;
+      setStats({ perSecond: count, delayMs: delay !== null && delay > -60_000 && delay < 60_000 ? delay : null });
+      count = 0;
+    }, 1_000);
+
+    // ── REST ──
+    const restDirect = async (n: number): Promise<unknown> => {
+      const r = await fetch(`${BINANCE_REST}/fapi/v1/klines?symbol=${encodeURIComponent(symbol)}&interval=${interval}&limit=${n}`, { signal: ctrl.signal, cache: "no-store" });
+      if (r.status === 429 || r.status === 418) {
+        const wait = Number(r.headers.get("Retry-After")) || 60;
+        backoffUntil = Date.now() + wait * 1_000; // obedece a Binance: nunca arrisca bloqueio do IP
+        throw new Error(`a Binance pediu pausa de ${wait}s (HTTP ${r.status})`);
+      }
+      if (!r.ok) throw new Error(`Binance HTTP ${r.status}`);
+      return r.json();
+    };
+    const rest = async (n: number): Promise<{ rows: ChartCandle[]; path: RestPath }> => {
       const order: RestPath[] = pathRef.current === "worker" ? ["worker", "direct"] : ["direct", "worker"];
-      let last: unknown;
+      let last: unknown = new Error("sem resposta");
       for (const path of order) {
+        if (path === "direct" && Date.now() < backoffUntil) continue;
         try {
-          const raw = path === "direct" ? await fetchDirect(symbol, interval, n, ctrl.signal) : await fetchViaWorker(symbol, interval, n, ctrl.signal);
+          const raw = path === "direct" ? await restDirect(n) : await apiRequest<unknown>(`/api/binance/${symbol}/klines`, { signal: ctrl.signal, params: { interval, limit: n } });
           const rows = klinesToCandles(raw, Date.now());
-          if (rows.length === 0) throw new Error("Binance não devolveu velas");
+          if (rows.length === 0) throw new Error("a Binance não devolveu velas");
           pathRef.current = path;
           setRestPath(path);
-          return rows;
+          return { rows, path };
         } catch (err) {
           if (ctrl.signal.aborted) throw err;
           last = err;
@@ -75,88 +117,133 @@ export function useLiveCandles(symbol: string, interval: "15m" | "1h") {
       throw last instanceof Error ? last : new Error(String(last));
     };
 
-    const startPolling = () => {
-      if (pollTimer || stopped) return;
-      setSource((s) => (s === "ws" ? s : "poll"));
-      pollTimer = setInterval(() => {
-        rest(2)
-          .then((rows) => {
-            setCandles((cur) => rows.reduce((acc, c) => applyLiveCandle(acc, c, limit), cur ?? []));
-            setUpdatedAt(Date.now());
-            setError(null);
-            setSource((s) => (s === "ws" ? s : "poll"));
-          })
-          .catch((err: Error) => setError(err.message));
-      }, POLL_MS);
+    const pollLoop = async () => {
+      if (polling || stopped) return;
+      polling = true;
+      setSource((cur) => (cur === "ws" ? cur : "poll"));
+      while (polling && !stopped) {
+        const started = Date.now();
+        try {
+          const { rows, path } = await rest(2);
+          if (!polling || stopped) break;
+          list = rows.reduce((acc, c) => applyLiveCandle(acc, c, limit), list);
+          lastEvent = Date.now();
+          count++;
+          setError(null);
+          schedule();
+          const gap = path === "direct" ? MIN_DIRECT_GAP_MS : WORKER_GAP_MS;
+          await sleep(Math.max(0, gap - (Date.now() - started)));
+        } catch (err) {
+          if (stopped) break;
+          setError((err as Error).message);
+          await sleep(Math.max(1_000, backoffUntil - Date.now()));
+        }
+      }
+      polling = false;
     };
 
-    const stopPolling = () => {
-      if (pollTimer) clearInterval(pollTimer);
-      pollTimer = undefined;
+    // ── WebSocket ──
+    const armWatchdog = () => {
+      if (watchdog) clearTimeout(watchdog);
+      watchdog = setTimeout(() => ws?.close(), SILENCE_MS); // conexão "muda": derruba e reconecta
     };
-
+    const fail = () => {
+      if (stopped) return;
+      if (watchdog) clearTimeout(watchdog);
+      wsTry++;
+      if (list.length > 0) void pollLoop(); // enquanto o WebSocket volta, o REST mantém o gráfico real
+      if (wsTimer) clearTimeout(wsTimer);
+      wsTimer = setTimeout(connect, WS_BACKOFF[Math.min(wsTry - 1, WS_BACKOFF.length - 1)]);
+    };
     const connect = () => {
       if (stopped) return;
+      if (ws && (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING)) return;
+      let sock: WebSocket;
       try {
-        ws = new WebSocket(`${BINANCE_WS}/${symbol.toLowerCase()}@kline_${interval}`);
+        sock = new WebSocket(urls[wsTry % urls.length]);
       } catch {
-        wsFails++;
-        startPolling();
-        wsTimer = setTimeout(connect, Math.min(60_000, 2_000 * 2 ** wsFails));
+        fail();
         return;
       }
-      ws.onopen = () => {
-        wsFails = 0;
-        stopPolling(); // tempo real de volta: para o REST periódico
+      ws = sock;
+      sock.onopen = () => {
+        wsTry = 0;
+        polling = false; // tempo real de volta: para o REST
         setSource("ws");
-      };
-      ws.onmessage = (ev) => {
-        const c = parseKlineMessage(String(ev.data));
-        if (!c) return;
-        setCandles((cur) => applyLiveCandle(cur ?? [], c, limit));
-        setUpdatedAt(Date.now());
         setError(null);
+        armWatchdog();
       };
-      ws.onclose = () => {
-        if (stopped) return;
-        wsFails++;
-        if (wsFails >= WS_ATTEMPTS_BEFORE_POLL) {
-          setSource("poll");
-          startPolling(); // sem WebSocket: continua real, pelo REST da Binance a cada 3 s
-        }
-        wsTimer = setTimeout(connect, Math.min(60_000, 2_000 * 2 ** wsFails));
+      sock.onmessage = (ev) => {
+        const e = parseStreamMessage(String(ev.data));
+        if (!e) return;
+        armWatchdog();
+        count++;
+        lastEvent = e.eventTime || Date.now();
+        list = e.kind === "kline" ? applyLiveCandle(list, e.candle, limit) : applyTrade(list, e.trade, intervalMs, limit);
+        schedule();
       };
-      ws.onerror = () => ws?.close();
+      sock.onclose = () => {
+        if (stopped || ws !== sock) return;
+        ws = null;
+        setSource((cur) => (cur === "ws" ? (list.length ? "poll" : "loading") : cur));
+        fail();
+      };
+      sock.onerror = () => sock.close();
     };
+    const reconnectNow = () => {
+      if (stopped || (ws && ws.readyState === WebSocket.OPEN)) return;
+      wsTry = 0;
+      if (wsTimer) clearTimeout(wsTimer);
+      connect();
+    };
+    window.addEventListener("online", reconnectNow);
+    const onVisible = () => {
+      if (document.visibilityState === "visible") reconnectNow();
+    };
+    document.addEventListener("visibilitychange", onVisible);
 
+    // ── partida: histórico oficial + WebSocket em paralelo ──
+    connect();
     rest(limit)
-      .then((rows) => {
+      .then(({ rows }) => {
         if (stopped) return;
-        setCandles(rows);
-        setUpdatedAt(Date.now());
-        setSource("poll"); // vira "ws" assim que o WebSocket abrir
-        startPolling();
-        connect();
+        list = list.reduce((acc, c) => applyLiveCandle(acc, c, limit), rows); // o que já chegou pelo WebSocket vale por cima
+        schedule();
+        // Se o WebSocket não abrir logo, o REST contínuo assume até ele voltar.
+        pollStarter = setTimeout(() => {
+          if (!ws || ws.readyState !== WebSocket.OPEN) void pollLoop();
+        }, 1_500);
       })
       .catch((err: Error) => {
         if (stopped) return;
+        // Nenhum caminho até a Binance: gráfico vazio, aviso e nova tentativa em 10 s.
+        stopped = true;
+        if (ws) {
+          ws.onclose = null;
+          ws.close();
+        }
+        list = [];
+        setCandles(null);
         setError(err.message);
         setSource("error");
-        // Tenta de novo sozinho em 15 s (o efeito inteiro recomeça) — nunca mostra outra fonte no lugar.
-        wsTimer = setTimeout(() => setRetry((n) => n + 1), 15_000);
+        retryTimer = setTimeout(() => setRetry((n) => n + 1), RETRY_ERROR_MS);
       });
 
     return () => {
       stopped = true;
+      polling = false;
       ctrl.abort();
-      stopPolling();
-      if (wsTimer) clearTimeout(wsTimer);
+      clearInterval(statsTimer);
+      for (const t of [wsTimer, watchdog, pollStarter, retryTimer]) if (t) clearTimeout(t);
+      if (raf) cancelAnimationFrame(raf);
+      window.removeEventListener("online", reconnectNow);
+      document.removeEventListener("visibilitychange", onVisible);
       if (ws) {
         ws.onclose = null;
         ws.close();
       }
     };
-  }, [symbol, interval, limit, visible, retry]);
+  }, [symbol, interval, limit, intervalMs, retry]);
 
-  return { candles, source, restPath, updatedAt, error };
+  return { candles, source, restPath, updatedAt, error, stats };
 }
