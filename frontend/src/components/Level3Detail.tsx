@@ -3,6 +3,11 @@ import { useBacktestResults } from "../hooks/useBacktestResults";
 import { BotPanel } from "./BotPanel";
 import { PatternPanel } from "./PatternPanel";
 import { BotSettingsEditor } from "./BotSettingsEditor";
+import { RobotOperationPanel } from "./RobotOperationPanel";
+import { SignalCatalog } from "./SignalCatalog";
+import { EarlyReportPanel } from "./EarlyReportPanel";
+import type { ControlState } from "../types/bot-control";
+import type { ControlSaveResult } from "../hooks/useBotControl";
 import { useBotSettings } from "../hooks/usePatternData";
 import type { BotEvent } from "../hooks/useBotEvents";
 import type { MarketAnalysisSummary } from "../types/market-analysis";
@@ -45,9 +50,12 @@ interface Level3DetailProps {
   botEvents: BotEvent[] | null;
   botError: string | null;
   symbol?: string;
+  control?: ControlState | null;
+  saveControl?: (next: ControlState, token: string) => Promise<ControlSaveResult>;
+  controlEditable?: boolean;
 }
 
-export function Level3Detail({ summary, botEvents, botError, symbol = "BTCUSDT" }: Level3DetailProps) {
+export function Level3Detail({ summary, botEvents, botError, symbol = "BTCUSDT", control = null, saveControl, controlEditable = false }: Level3DetailProps) {
   const bot = useBotSettings();
   return (
     <section aria-label="Detalhamento" style={{ display: "flex", flexDirection: "column", gap: 8 }}>
@@ -62,7 +70,7 @@ export function Level3Detail({ summary, botEvents, botError, symbol = "BTCUSDT" 
         </div>
       )}
 
-      <AccordionSection title="Padrões de vela e sinais de entrada" defaultOpen helpId="padroes">
+      <AccordionSection title="Padrões de vela e sinais de entrada" helpId="padroes">
         <PatternPanel settings={bot.settings} symbol={symbol} />
       </AccordionSection>
 
@@ -79,7 +87,14 @@ export function Level3Detail({ summary, botEvents, botError, symbol = "BTCUSDT" 
       </AccordionSection>
 
       <AccordionSection title="Robô e sinais" helpId="robo-sinais">
-        <BotPanel events={botEvents} error={botError} />
+        <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
+          {saveControl && (
+            <RobotOperationPanel settings={bot.settings} saveSettings={bot.save} control={control} saveControl={saveControl} editable={bot.editable && controlEditable} />
+          )}
+          <SignalCatalog />
+          <EarlyReportPanel events={botEvents} />
+          <BotPanel events={botEvents} error={botError} />
+        </div>
       </AccordionSection>
 
       <AccordionSection title="Volume Profile" helpId="volume-profile">

@@ -94,3 +94,14 @@ describe("rotas de eventos do bot", () => {
     expect(r.status).toBe(400);
   });
 });
+
+describe("catálogo de sinais por período", () => {
+  it("filtra por from/to e aceita pre_signal", async () => {
+    const { InMemoryBotEventStore } = await import("../lib/bot-event-repository");
+    const store = new InMemoryBotEventStore();
+    const ev = (ts: number, type: string) => ({ ts, mode: "paper" as const, symbol: "BTCUSDT", type, severity: "info" as const, message: "m", data: null });
+    await store.insertBatch([ev(1000, "signal"), ev(2000, "pre_signal"), ev(3000, "signal"), ev(4000, "position_opened")]);
+    const r = await store.recent({ limit: 10, types: ["signal", "pre_signal"], sinceMs: 1500, untilMs: 3500 });
+    expect(r.map((e) => e.ts)).toEqual([3000, 2000]);
+  });
+});

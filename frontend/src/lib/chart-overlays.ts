@@ -96,6 +96,24 @@ export function buildOverlays(events: BotEvent[], symbol: string, interval: stri
   }
 
   let zoneNote: string | null = null;
+  // Pré-sinal da vela EM MOVIMENTO (ainda não fechou): mostra onde entraria antes do fechamento.
+  if (!zone) {
+    const pre = mine.find((e) => e.type === "pre_signal" && obj(e.data)?.interval === interval);
+    const d = obj(pre?.data);
+    const open = num(d?.candleOpenTime);
+    if (pre && d && open !== null && nowMs < open + ms) {
+      const direction = dirOf(d.direction);
+      const entry = num(d.price) ?? num(d.entryReference);
+      const stop = num(d.stopLoss);
+      const target = num(d.takeProfit);
+      if (direction && entry !== null && stop !== null && target !== null) {
+        zone = { kind: "signal", direction, entry, stop, target, t: pre.ts, label: `Pré-sinal: ${direction} (vela em movimento)` };
+        zoneNote = d.validated === true
+          ? "Regra antecipada APROVADA no teste com velas de 1 min reais."
+          : "Regra antecipada ainda NÃO aprovada no teste com velas de 1 min: só aviso, o robô não entra antes do fechamento.";
+      }
+    }
+  }
   if (!zone) {
     const sig = mine.find((e) => e.type === "signal" && obj(obj(e.data)?.signal)?.interval === interval);
     if (sig && nowMs - sig.ts <= 2 * ms) {

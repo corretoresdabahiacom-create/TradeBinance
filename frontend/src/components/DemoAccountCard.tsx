@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { useAdminSession } from "../lib/admin-session";
 import { apiRequest, errorText } from "../lib/api";
 import { usePolling } from "../hooks/usePolling";
 import type { ControlState } from "../types/bot-control";
@@ -27,7 +28,9 @@ const tone = (n: number) => (n > 0 ? "var(--bullish)" : n < 0 ? "var(--bearish)"
 export function DemoAccountCard({ control, editable }: { control: ControlState | null; editable: boolean }) {
   const s = usePolling((signal) => apiRequest<{ account: DemoAccount | null }>("/api/bot/paper-account", { signal }), 30_000, []);
   const [open, setOpen] = useState(false);
-  const [token, setToken] = useState("");
+  const [typedToken, setToken] = useState(""); // só na memória desta aba
+  const admin = useAdminSession();
+  const token = admin.token ?? typedToken;
   const [start, setStart] = useState("10000");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -69,11 +72,14 @@ export function DemoAccountCard({ control, editable }: { control: ControlState |
   );
 
   return (
-    <section className="card" aria-label="Conta demo" style={{ padding: 12, display: "flex", flexDirection: "column", gap: 8 }}>
-      <div style={{ display: "flex", justifyContent: "space-between", gap: 8, flexWrap: "wrap" }}>
-        <strong style={{ fontSize: 13 }}>Conta demo (Paper) — dinheiro virtual</strong>
-        <span style={{ fontSize: 11, color: "var(--text-muted)" }}>simula livro de ofertas, taxas, funding e margem reais</span>
-      </div>
+    <details className="card" aria-label="Conta demo" style={{ padding: 12 }}>
+      <summary style={{ cursor: "pointer", fontSize: 13 }}>
+        <strong>Conta demo (Paper)</strong> — patrimônio {usd(equity)} · resultado{" "}
+        <span style={{ color: tone(result) }}>{usd(result)}</span>
+        <span style={{ fontSize: 11, color: "var(--text-muted)" }}> · toque para ver detalhes</span>
+      </summary>
+      <div style={{ display: "flex", flexDirection: "column", gap: 8, marginTop: 8 }}>
+      <span style={{ fontSize: 11, color: "var(--text-muted)" }}>Dinheiro virtual: simula livro de ofertas, taxas, funding e margem reais.</span>
       <div style={{ display: "flex", gap: 14, flexWrap: "wrap" }}>
         {cell("Patrimônio", usd(equity))}
         {cell("Resultado", `${usd(result)} (${((result / acc.startBalance) * 100).toFixed(2)}%)`, tone(result))}
@@ -111,10 +117,14 @@ export function DemoAccountCard({ control, editable }: { control: ControlState |
             Saldo inicial (USDT)
             <input className="field-input" inputMode="decimal" value={start} onChange={(e) => setStart(e.target.value)} style={{ maxWidth: 160 }} />
           </label>
-          <label style={{ display: "flex", flexDirection: "column", gap: 4, fontSize: 12 }}>
+          {admin.token ? (
+            <span style={{ fontSize: 12, color: "var(--bullish)" }}>🔓 Destravado — não precisa de senha</span>
+          ) : (
+            <label style={{ display: "flex", flexDirection: "column", gap: 4, fontSize: 12 }}>
             Senha de administrador (ADMIN_TOKEN)
-            <input className="field-input" type="password" autoComplete="current-password" value={token} onChange={(e) => setToken(e.target.value)} style={{ maxWidth: 280 }} />
+            <input className="field-input" type="password" autoComplete="current-password" value={typedToken} onChange={(e) => setToken(e.target.value)} style={{ maxWidth: 280 }} />
           </label>
+          )}
           {error && (
             <div role="alert" style={{ fontSize: 12, color: "var(--bearish)" }}>
               {error}
@@ -130,6 +140,7 @@ export function DemoAccountCard({ control, editable }: { control: ControlState |
           </div>
         </form>
       )}
-    </section>
+      </div>
+    </details>
   );
 }

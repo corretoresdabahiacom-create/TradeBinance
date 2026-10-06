@@ -6,6 +6,8 @@ export type BotEventType =
   | "bot_config_error"
   | "eligibility_report"
   | "signal"
+  | "pre_signal"
+  | "early_report"
   | "entry_rejected"
   | "position_opened"
   | "protection_failed"

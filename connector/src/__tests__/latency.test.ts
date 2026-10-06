@@ -51,3 +51,18 @@ describe("modelo de custo com atraso", () => {
     expect(volPerMinuteFromAtr(0, 900_000, 60_000)).toBe(0);
   });
 });
+
+import { chaseProblem } from "../bot/bot";
+
+describe("comparação de preço na entrada", () => {
+  it("recusa entrada atrasada (a favor > 0,3R) e preço contra (> 0,5R rumo ao stop)", () => {
+    // LONG: sinal em 100, stop 99 (1R = 1)
+    expect(chaseProblem("LONG", 100, 99, 100.2)).toBeNull();
+    expect(chaseProblem("LONG", 100, 99, 100.4)).toMatch(/atrasada/);
+    expect(chaseProblem("LONG", 100, 99, 99.4)).toMatch(/contra/);
+    // SHORT: sinal em 100, stop 101
+    expect(chaseProblem("SHORT", 100, 101, 99.8)).toBeNull();
+    expect(chaseProblem("SHORT", 100, 101, 99.5)).toMatch(/atrasada/);
+    expect(chaseProblem("SHORT", 100, 101, 100.6)).toMatch(/contra/);
+  });
+});

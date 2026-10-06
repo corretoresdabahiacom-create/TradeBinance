@@ -1,4 +1,5 @@
 import { useEffect, useId, useMemo, useRef, useState } from "react";
+import { useAdminSession } from "../lib/admin-session";
 import { usePatternStats, type SaveResult } from "../hooks/usePatternData";
 import { fmtDateTime, fmtNum } from "../lib/format";
 import {
@@ -76,7 +77,9 @@ export function BotSettingsEditor({ settings, editable, updatedAt, loadError, sy
   const formId = useId();
   const [draft, setDraft] = useState<BotSettings | null>(settings);
   const [drafts, setDrafts] = useState<Drafts | null>(settings ? toDrafts(settings) : null);
-  const [token, setToken] = useState(""); // só na memória desta aba; nunca é gravado
+  const [typedToken, setToken] = useState(""); // só na memória desta aba
+  const admin = useAdminSession();
+  const token = admin.token ?? typedToken;
   const [status, setStatus] = useState<{ kind: "ok" | "error"; text: string } | null>(null);
   const [saving, setSaving] = useState(false);
 
@@ -205,8 +208,9 @@ export function BotSettingsEditor({ settings, editable, updatedAt, loadError, sy
         </div>
       )}
       <p style={{ fontSize: 12, color: "var(--text-muted)", margin: 0 }}>
-        Aqui você escolhe COMO o robô escolhe os sinais. Modo real/teste, risco por operação e alavancagem ficam nas variáveis do connector e
-        não podem ser mudados por este painel.
+        Aqui você escolhe COMO o robô escolhe os sinais. O modo (Paper/Testnet/Real) é escolhido na barra de controle; valor por operação e
+        horário ficam em “Robô e sinais”. Risco por operação, alavancagem e as chaves da Binance ficam no connector (Railway) e não podem ser
+        aumentados por este painel.
         {updatedAt && ` Última alteração: ${fmtDateTime(updatedAt)}.`}
       </p>
 
@@ -350,7 +354,10 @@ export function BotSettingsEditor({ settings, editable, updatedAt, loadError, sy
       </div>
 
       <div style={{ display: "flex", gap: 8, alignItems: "flex-end", flexWrap: "wrap" }}>
-        <div style={{ display: "flex", flexDirection: "column", gap: 2 }}>
+        {admin.token ? (
+          <span style={{ fontSize: 12, color: "var(--bullish)" }}>🔓 Destravado — não precisa de senha</span>
+        ) : (
+          <div style={{ display: "flex", flexDirection: "column", gap: 2 }}>
           <label htmlFor={`${formId}-token`} style={{ fontSize: 12, color: "var(--text-muted)" }}>
             Senha de administrador (ADMIN_TOKEN)
           </label>
@@ -360,12 +367,13 @@ export function BotSettingsEditor({ settings, editable, updatedAt, loadError, sy
             style={{ width: 240 }}
             type="password"
             autoComplete="off"
-            value={token}
+            value={typedToken}
             onChange={(e) => setToken(e.target.value)}
             placeholder={editable ? "" : "edição desligada no Worker"}
             disabled={!editable || saving}
           />
         </div>
+        )}
         <button type="submit" className="btn btn-primary" disabled={!canSave} title={disabledReason ?? undefined}>
           {saving ? "Salvando…" : "Salvar configurações"}
         </button>

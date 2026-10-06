@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
+import { useAdminSession } from "../lib/admin-session";
 import { disablePush, enablePush, currentSubscription, pushSupport } from "../lib/push";
 import { errorText } from "../lib/api";
 import { HelpLink } from "../help/HelpContext";
@@ -12,7 +13,9 @@ export function AlertsPanel() {
   const support = pushSupport();
   const [on, setOn] = useState<boolean | null>(null);
   const [open, setOpen] = useState(false);
-  const [token, setToken] = useState("");
+  const [typedToken, setToken] = useState(""); // só na memória desta aba
+  const admin = useAdminSession();
+  const token = admin.token ?? typedToken;
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<{ kind: "ok" | "error"; text: string } | null>(null);
 
@@ -61,10 +64,14 @@ export function AlertsPanel() {
           }}
           style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "flex-end" }}
         >
-          <label style={{ display: "flex", flexDirection: "column", gap: 4 }}>
+          {admin.token ? (
+            <span style={{ fontSize: 12, color: "var(--bullish)" }}>🔓 Destravado — não precisa de senha</span>
+          ) : (
+            <label style={{ display: "flex", flexDirection: "column", gap: 4 }}>
             Senha de administrador (ADMIN_TOKEN)
-            <input className="field-input" type="password" autoComplete="current-password" value={token} onChange={(e) => setToken(e.target.value)} style={{ width: 240 }} />
+            <input className="field-input" type="password" autoComplete="current-password" value={typedToken} onChange={(e) => setToken(e.target.value)} style={{ width: 240 }} />
           </label>
+          )}
           <button type="submit" className="btn btn-primary" disabled={busy || !token.trim()}>
             {busy ? "Aguarde…" : on ? "Desligar" : "Ligar"}
           </button>

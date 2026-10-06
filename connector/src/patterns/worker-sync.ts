@@ -12,6 +12,8 @@ export class SettingsSource {
   private current: BotSettings = DEFAULT_SETTINGS;
   private lastJson = JSON.stringify(DEFAULT_SETTINGS);
   private updatedAt: number | null = null;
+  /** Já leu uma configuração válida do painel ao menos uma vez. */
+  loaded = false;
 
   constructor(
     private readonly workerUrl: string,
@@ -43,6 +45,7 @@ export class SettingsSource {
         return { changed: false, errors: v.errors };
       }
       const json = JSON.stringify(v.settings);
+      this.loaded = true;
       this.updatedAt = typeof body.updatedAt === "number" ? body.updatedAt : null;
       if (json === this.lastJson) return { changed: false };
       this.current = v.settings;

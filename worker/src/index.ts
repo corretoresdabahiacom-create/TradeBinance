@@ -525,8 +525,13 @@ async function handleBotEventsIngest(ctx: Ctx): Promise<Response> {
 
 async function handleBotEventsQuery(ctx: Ctx): Promise<Response> {
   const { url } = ctx;
-  const limit = Math.round(numberParam(url, "limit", 50, 1, 200));
-  const hours = numberParam(url, "hours", 72, 1, 24 * 30);
+  const limit = Math.round(numberParam(url, "limit", 50, 1, 500));
+  const hours = numberParam(url, "hours", 72, 1, 24 * 45);
+  // Período explícito (catálogo de sinais): from/to em ms. Sem eles, as últimas `hours` horas.
+  const fromParam = url.searchParams.get("from");
+  const toParam = url.searchParams.get("to");
+  const fromMs = fromParam !== null && Number.isFinite(Number(fromParam)) ? Number(fromParam) : undefined;
+  const toMs = toParam !== null && Number.isFinite(Number(toParam)) ? Number(toParam) : undefined;
   const types = [
     ...new Set(
       (url.searchParams.get("types") ?? "")
@@ -535,7 +540,7 @@ async function handleBotEventsQuery(ctx: Ctx): Promise<Response> {
         .filter((t) => /^[a-z_]{3,40}$/.test(t))
     ),
   ].slice(0, 20);
-  const events = await ctx.stores.events.recent({ limit, types, sinceMs: Date.now() - hours * 3_600_000 });
+  const events = await ctx.stores.events.recent({ limit, types, sinceMs: fromMs ?? Date.now() - hours * 3_600_000, untilMs: toMs });
   return json({ events });
 }
 
@@ -805,6 +810,13 @@ async function handlePaperReset(ctx: Ctx): Promise<Response> {
   return json({ account, updatedAt: now });
 }
 
+/** Confere a senha de administrador (para destravar o painel por 30 min). Não muda nada. */
+async function handleAdminCheck(ctx: Ctx): Promise<Response> {
+  if (!adminEnabled(ctx.env)) return json({ error: "Configure um ADMIN_TOKEN (diferente do INGEST_TOKEN) no Worker." }, 503);
+  if (!isAdmin(ctx.request, ctx.env)) return json({ error: "Senha de administrador incorreta." }, 401);
+  return json({ ok: true });
+}
+
 async function handlePresence(ctx: Ctx): Promise<Response> {
   await ctx.stores.push.touchPresence(Date.now());
   return json({ ok: true });
@@ -880,6 +892,7 @@ const ROUTES: Route[] = [
   { pattern: /^\/api\/binance\/([A-Za-z0-9]+)\/klines$/, symbolGroup: 1, methods: { GET: { access: "read", handler: (c, m) => handleBinanceKlines(c, m[1].toUpperCase()) } } },
   { pattern: /^\/api\/market\/([A-Za-z0-9]+)\/candles$/, symbolGroup: 1, methods: { GET: { access: "read", handler: (c, m) => handleCandles(c, m[1].toUpperCase()) } } },
   { pattern: /^\/api\/ingest\/bot-status$/, methods: { POST: { access: "ingest", handler: (c) => handleStatusIngest(c) } } },
+  { pattern: /^\/api\/admin\/check$/, methods: { POST: { access: "public", handler: (c) => handleAdminCheck(c) } } },
   { pattern: /^\/api\/bot\/presence$/, methods: { POST: { access: "read", handler: (c) => handlePresence(c) } } },
   { pattern: /^\/api\/push\/config$/, methods: { GET: { access: "read", handler: (c) => handlePushConfig(c) } } },
   { pattern: /^\/api\/push\/subscribe$/, methods: { POST: { access: "public", handler: (c) => handlePushSubscribe(c, false) } } },

@@ -2,7 +2,7 @@ import { deriveBotState, type BotEvent, type BotMode } from "../hooks/useBotEven
 import { fmtDateTime, fmtNum, fmtPct, fmtPrice, fmtSigned, utcMidnightLocalLabel } from "../lib/format";
 
 const MODE_LABEL: Record<BotMode, string> = {
-  paper: "PAPEL (simulado, sem ordens)",
+  paper: "PAPER — conta demo (dinheiro virtual)",
   testnet: "TESTNET (dinheiro de teste)",
   live: "REAL (dinheiro real)",
 };

@@ -18,9 +18,13 @@ export interface BotConfig {
   strategies: StrategyId[];
   requireEligibility: boolean;
   backtestDays: number;
+  /** Dias de velas de 1 min reais para o teste da vela em movimento (0 = desligado). */
+  earlyBacktestDays: number;
   riskPerTradePct: number;
   maxLeverage: number;
   maxPositionNotionalUsdt: number;
+  /** Valor por operação usado SÓ enquanto o painel não respondeu (padrão 0 = só sinaliza). */
+  defaultTradeValueUsd: number;
   maxDailyLossPct: number;
   maxOpenPositions: number;
   maxTradesPerDay: number;
@@ -139,9 +143,11 @@ export function loadBotConfig(env: Env = process.env, modeOverride?: TradingMode
     strategies,
     requireEligibility: bool(env, "REQUIRE_ELIGIBILITY", true),
     backtestDays: num(env, "BACKTEST_DAYS", 90),
+    earlyBacktestDays: num(env, "EARLY_BACKTEST_DAYS", 60),
     riskPerTradePct: num(env, "RISK_PER_TRADE_PCT", 0.5),
     maxLeverage: num(env, "MAX_LEVERAGE", 3),
     maxPositionNotionalUsdt: num(env, "MAX_POSITION_NOTIONAL_USDT", 0),
+    defaultTradeValueUsd: num(env, "BOT_DEFAULT_TRADE_VALUE_USDT", 0),
     maxDailyLossPct: num(env, "MAX_DAILY_LOSS_PCT", 2),
     maxOpenPositions: num(env, "MAX_OPEN_POSITIONS", 1),
     maxTradesPerDay: num(env, "MAX_TRADES_PER_DAY", 6),
@@ -170,11 +176,15 @@ export function loadBotConfig(env: Env = process.env, modeOverride?: TradingMode
   if (!Number.isInteger(cfg.maxTradesPerDay) || cfg.maxTradesPerDay < 1 || cfg.maxTradesPerDay > 50) {
     throw new Error("MAX_TRADES_PER_DAY deve ser inteiro entre 1 e 50.");
   }
+  if (!(cfg.defaultTradeValueUsd >= 0)) throw new Error("BOT_DEFAULT_TRADE_VALUE_USDT não pode ser negativo (0 = só sinaliza).");
   if (cfg.maxPositionNotionalUsdt < 0) throw new Error("MAX_POSITION_NOTIONAL_USDT não pode ser negativo (0 = sem teto extra).");
   if (cfg.cooldownAfterLossMs < 0) throw new Error("COOLDOWN_AFTER_LOSS_MINUTES não pode ser negativo.");
   if (!(cfg.paperStartBalance > 0)) throw new Error("PAPER_START_BALANCE deve ser maior que zero.");
   if (!(cfg.orphanStopPct >= 0.5 && cfg.orphanStopPct <= 10)) throw new Error("ORPHAN_STOP_PCT deve ficar entre 0.5 e 10.");
   if (!/^https:\/\/[a-z0-9.-]+$/i.test(cfg.testnetUrl)) throw new Error(`BINANCE_TESTNET_URL inválido: "${cfg.testnetUrl}".`);
+  if (cfg.earlyBacktestDays !== 0 && (cfg.earlyBacktestDays < 14 || cfg.earlyBacktestDays > 120)) {
+    throw new Error("EARLY_BACKTEST_DAYS deve ficar entre 14 e 120 (ou 0 para desligar o teste da vela em movimento).");
+  }
   if (cfg.backtestDays < 30) throw new Error("BACKTEST_DAYS deve ser ≥ 30 (amostra mínima).");
   if (!(cfg.patternHistoryDays >= 30 && cfg.patternHistoryDays <= 365)) {
     throw new Error("PATTERN_HISTORY_DAYS deve ficar entre 30 e 365.");

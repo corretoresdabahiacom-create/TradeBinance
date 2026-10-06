@@ -210,3 +210,16 @@ números sem formatação brasileira; erro numa seção apagava o painel inteiro
 - Entrada manual: `refPrice` (último preço ao vivo, ≤ 5 s) e `maxSlippagePct` (0,01–5%, padrão 0,15%); recusa se o preço andou contra além
   disso. Colunas novas em `manual_orders` migradas automaticamente.
 - Fora do escopo (honesto): entrada no meio da vela não é ligada para operar sem validação no histórico real (o sandbox não acessa a Binance).
+
+## Comprar/Vender, destravar, robô, vela em movimento (2026-10-06)
+
+- `POST /api/admin/check` confere a senha; o painel guarda o token só em memória por 30 min (`lib/admin-session.ts`).
+- Configuração `operation` (cópia idêntica Worker/connector): `tradeValueUsd` (0 = só sinaliza; teto do tamanho), `schedule` (Brasília,
+  aceita virar a meia-noite) e `earlyEntry`. Configuração antiga sem o campo = padrão. `BOT_DEFAULT_TRADE_VALUE_USDT` só sem painel.
+- Vela em movimento: `backtest/intrabar.ts` (parcial com 1 min reais, entrada no minuto seguinte, saída minuto a minuto, stop antes do
+  alvo, mesmos custos e critérios). Relatório `early_report` 30 s após ligar e a cada 24 h (`EARLY_BACKTEST_DAYS`, padrão 60). Ao vivo:
+  `pre_signal` nos pontos de checagem; entrada antecipada só com combinação aprovada + `earlyEntry`; uma por vela; sinal do fechamento da
+  mesma vela não reentra.
+- Comparação de preço: entrada recusada se o preço andou > 0,3R a favor ou > 0,5R contra desde o sinal; saída comparada ao gatilho
+  (`exit` em Tempos medidos; `exitSlippagePct` no evento).
+- Catálogo de sinais: `/api/bot/events?from=&to=` (até 500, 45 dias).

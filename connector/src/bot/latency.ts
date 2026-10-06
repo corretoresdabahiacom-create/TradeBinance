@@ -5,13 +5,14 @@
  *  - rest:     ida e volta de uma consulta pública à Binance (base do tempo de execução no Paper);
  *  - order:    envio da ordem a mercado → resposta da Binance (Testnet/Real);
  *  - stream:   negócio acontece na Binance → chega ao connector (já descontada a diferença de relógio);
- *  - slippage: preço executado pior que o de referência na decisão, em % (positivo = pior).
+ *  - slippage: preço executado pior que o de referência na decisão, em % (positivo = pior);
+ *  - exit:     saída executada pior que o gatilho (stop/alvo), em % (positivo = pior).
  *
  * Com essas medidas o robô estima quanto o preço pode andar contra ele enquanto a ordem viaja, e só entra quando o lucro
  * esperado cobre taxas + spread + esse deslocamento. Medida não é garantia: o mercado pode andar mais que o p95.
  */
-export type LatencyKind = "signal" | "rest" | "order" | "stream" | "slippage";
-export const LATENCY_KINDS: LatencyKind[] = ["signal", "rest", "order", "stream", "slippage"];
+export type LatencyKind = "signal" | "rest" | "order" | "stream" | "slippage" | "exit";
+export const LATENCY_KINDS: LatencyKind[] = ["signal", "rest", "order", "stream", "slippage", "exit"];
 
 export interface LatencyStat {
   n: number;
@@ -31,7 +32,7 @@ function percentile(sorted: number[], p: number): number | null {
 }
 
 export class LatencyTracker {
-  private readonly samples: Record<LatencyKind, number[]> = { signal: [], rest: [], order: [], stream: [], slippage: [] };
+  private readonly samples: Record<LatencyKind, number[]> = { signal: [], rest: [], order: [], stream: [], slippage: [], exit: [] };
   /** Relógio da Binance − relógio local (ms), da última sincronização. */
   clockOffsetMs: number | null = null;
 
@@ -58,7 +59,7 @@ export class LatencyTracker {
     const out = { clockOffsetMs: this.clockOffsetMs } as LatencySnapshot;
     for (const k of LATENCY_KINDS) {
       const s = this.stat(k);
-      const round = (v: number | null) => (v === null ? null : k === "slippage" ? Math.round(v * 10_000) / 10_000 : Math.round(v));
+      const round = (v: number | null) => (v === null ? null : k === "slippage" || k === "exit" ? Math.round(v * 10_000) / 10_000 : Math.round(v));
       out[k] = { n: s.n, p50: round(s.p50), p95: round(s.p95), last: round(s.last) };
     }
     return out;

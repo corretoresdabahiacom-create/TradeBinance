@@ -110,6 +110,7 @@ const cfgEnv = {
   BOT_STRATEGIES: "range_breakout",
   REQUIRE_ELIGIBILITY: "false",
   PAPER_START_BALANCE: "10000",
+  BOT_DEFAULT_TRADE_VALUE_USDT: "1000000",
   PATTERN_HISTORY_DAYS: "30",
 };
 
@@ -118,6 +119,7 @@ const teachable: BotSettings = {
   patternMemory: { ...DEFAULT_SETTINGS.patternMemory, indicators: [], learnFromStrategies: false },
   // o mercado de teste tem ~28 martelos após o aquecimento dos indicadores
   profiles: { ...DEFAULT_SETTINGS.profiles, equilibrado: { ...DEFAULT_SETTINGS.profiles.equilibrado, minSamples: 20 } },
+  operation: { ...DEFAULT_SETTINGS.operation, tradeValueUsd: 1_000_000 },
   strategies: [],
 };
 

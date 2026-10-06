@@ -48,4 +48,13 @@ describe("sobreposições do gráfico", () => {
     expect(buildOverlays([ev("signal", NOW - 60_000, sig(true))], "BTCUSDT", "1h", candles, NOW).zone).toBeNull();
     expect(buildOverlays([ev("position_opened", T0 + M, { position: { direction: "LONG" } })], "BTCUSDT", "15m", candles, NOW).markers).toEqual([]);
   });
+
+  it("pré-sinal da vela em movimento vira faixa enquanto a vela não fecha", () => {
+    const open = T0 + 20 * M;
+    const pre = ev("pre_signal", open + 6 * 60_000, { interval: "15m", direction: "LONG", candleOpenTime: open, price: 65100, stopLoss: 64800, takeProfit: 65700, validated: false });
+    const during = buildOverlays([pre], "BTCUSDT", "15m", candles, open + 7 * 60_000);
+    expect(during.zone).toMatchObject({ kind: "signal", direction: "LONG", entry: 65100 });
+    expect(during.zoneNote).toMatch(/NÃO aprovada/);
+    expect(buildOverlays([pre], "BTCUSDT", "15m", candles, open + M + 1).zone).toBeNull(); // vela fechou
+  });
 });

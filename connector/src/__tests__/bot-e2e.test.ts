@@ -89,6 +89,7 @@ describe("TradingBot — ponta a ponta em papel", () => {
       BOT_STRATEGIES: "range_breakout",
       REQUIRE_ELIGIBILITY: "false",
       PAPER_START_BALANCE: "10000",
+      BOT_DEFAULT_TRADE_VALUE_USDT: "1000000",
     });
     const events = new CapturingReporter();
     const bot = new TradingBot(cfg, events);
@@ -122,6 +123,7 @@ describe("TradingBot — ponta a ponta em papel", () => {
       BOT_INTERVALS: "15m",
       BOT_STRATEGIES: "range_breakout",
       PAPER_START_BALANCE: "10000",
+      BOT_DEFAULT_TRADE_VALUE_USDT: "1000000",
     });
     const events = new CapturingReporter();
     const bot = new TradingBot(cfg, events);

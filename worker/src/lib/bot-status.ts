@@ -22,9 +22,9 @@ export interface BotStatus {
   latency?: LatencyInfo | null;
 }
 
-export type LatencyKindName = "signal" | "rest" | "order" | "stream" | "slippage";
+export type LatencyKindName = "signal" | "rest" | "order" | "stream" | "slippage" | "exit";
 export type LatencyInfo = Record<LatencyKindName, { n: number; p50: number | null; p95: number | null; last: number | null }> & { clockOffsetMs: number | null };
-const LATENCY_KEYS: LatencyKindName[] = ["signal", "rest", "order", "stream", "slippage"];
+const LATENCY_KEYS: LatencyKindName[] = ["signal", "rest", "order", "stream", "slippage", "exit"];
 
 function validateLatency(v: unknown): LatencyInfo | null | "invalid" {
   if (v === undefined || v === null) return null;
@@ -36,6 +36,10 @@ function validateLatency(v: unknown): LatencyInfo | null | "invalid" {
   out.clockOffsetMs = (o.clockOffsetMs as number | null) ?? null;
   for (const k of LATENCY_KEYS) {
     const s = o[k] as Record<string, unknown> | undefined;
+    if (s === undefined && k === "exit") {
+      out[k] = { n: 0, p50: null, p95: null, last: null }; // connector anterior a esta medida
+      continue;
+    }
     if (!s || typeof s !== "object") return "invalid";
     if (typeof s.n !== "number" || !Number.isInteger(s.n) || s.n < 0 || s.n > 1e6 || !n(s.p50) || !n(s.p95) || !n(s.last)) return "invalid";
     out[k] = { n: s.n, p50: s.p50 as number | null, p95: s.p95 as number | null, last: s.last as number | null };

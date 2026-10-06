@@ -55,6 +55,41 @@ export interface BotSettings {
   profiles: Record<ProfileId, PatternProfile>;
   /** Estratégias clássicas ligadas (subconjunto das liberadas no .env). */
   strategies: StrategyToggle[];
+  /** Como o robô opera. Só RESTRINGE (nunca aumenta o risco do .env). */
+  operation: OperationSettings;
+}
+
+export interface OperationSettings {
+  /** Valor máximo por operação em USDT. 0 = o robô NÃO abre posição (só sinaliza). */
+  tradeValueUsd: number;
+  /** Horário de operação (Brasília). Fora dele: nenhuma entrada nova; posições abertas continuam protegidas. */
+  schedule: { enabled: boolean; start: string; end: string };
+  /** Entrar com a vela em movimento — só em combinações aprovadas no teste com velas de 1 min reais. */
+  earlyEntry: boolean;
+}
+
+export const DEFAULT_OPERATION: OperationSettings = {
+  tradeValueUsd: 0,
+  schedule: { enabled: false, start: "09:00", end: "18:00" },
+  earlyEntry: false,
+};
+
+const HHMM = /^([01]\d|2[0-3]):[0-5]\d$/;
+
+/** Minutos do dia em Brasília (UTC−3, sem horário de verão desde 2019). */
+export function brasiliaMinutes(nowMs: number): number {
+  const m = Math.floor(nowMs / 60_000) - 3 * 60;
+  return ((m % 1440) + 1440) % 1440;
+}
+
+/** Dentro do horário? Aceita janela que vira a meia-noite (ex.: 22:00–02:00). */
+export function insideSchedule(schedule: OperationSettings["schedule"], nowMs: number): boolean {
+  if (!schedule.enabled) return true;
+  const toMin = (t: string) => Number(t.slice(0, 2)) * 60 + Number(t.slice(3, 5));
+  const now = brasiliaMinutes(nowMs);
+  const a = toMin(schedule.start);
+  const b = toMin(schedule.end);
+  return a <= b ? now >= a && now < b : now >= a || now < b;
 }
 
 export const DEFAULT_SETTINGS: BotSettings = {
@@ -71,6 +106,7 @@ export const DEFAULT_SETTINGS: BotSettings = {
     alta_assertividade: { targetR: 0.75, minWinRatePct: 70, minSamples: 30 },
   },
   strategies: ["range_breakout", "liquidity_sweep", "funding_extreme", "capitulation_reversal", "volatility_squeeze"],
+  operation: DEFAULT_OPERATION,
 };
 
 export const SETTINGS_LIMITS = {
@@ -143,6 +179,29 @@ export function validateSettings(input: unknown): SettingsResult {
   const strategies = Array.isArray(input.strategies) ? [...new Set(input.strategies)] : null;
   if (!strategies || !strategies.every((s) => STRATEGIES.includes(s as StrategyToggle))) errors.push("Lista de estratégias inválida.");
 
+  // Configuração salva antes deste campo existir: vale o padrão (valor 0 = só sinaliza).
+  let operation: OperationSettings = DEFAULT_OPERATION;
+  const op = input.operation;
+  if (op !== undefined) {
+    if (!isObj(op)) errors.push("operation inválido.");
+    else {
+      const v = op.tradeValueUsd;
+      if (typeof v !== "number" || !Number.isFinite(v) || v < 0 || v > 10_000_000) errors.push("Valor por operação deve ficar entre 0 e 10.000.000 USDT.");
+      const sc = op.schedule;
+      if (!isObj(sc) || typeof sc.enabled !== "boolean" || typeof sc.start !== "string" || typeof sc.end !== "string" || !HHMM.test(sc.start) || !HHMM.test(sc.end)) {
+        errors.push("Horário de operação inválido (use HH:MM).");
+      } else if (sc.start === sc.end) errors.push("Horário de início e fim não podem ser iguais.");
+      if (typeof op.earlyEntry !== "boolean") errors.push("earlyEntry precisa ser verdadeiro/falso.");
+      if (isObj(sc)) {
+        operation = {
+          tradeValueUsd: typeof v === "number" ? Math.round(v * 100) / 100 : 0,
+          schedule: { enabled: sc.enabled === true, start: String(sc.start), end: String(sc.end) },
+          earlyEntry: op.earlyEntry === true,
+        };
+      }
+    }
+  }
+
   if (errors.length) return { ok: false, errors };
   return {
     ok: true,
@@ -151,6 +210,7 @@ export function validateSettings(input: unknown): SettingsResult {
       patternMemory,
       profiles,
       strategies: STRATEGIES.filter((s) => strategies!.includes(s)),
+      operation,
     },
   };
 }

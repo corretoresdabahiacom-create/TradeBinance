@@ -20,7 +20,20 @@ export interface BotSettings {
   };
   profiles: Record<ProfileId, PatternProfile>;
   strategies: StrategyToggle[];
+  /** Ausente em configurações antigas: vale DEFAULT_OPERATION (valor 0 = só sinaliza). */
+  operation?: OperationSettings;
 }
+
+export interface OperationSettings {
+  /** Valor máximo por operação (USDT). 0 = o robô não abre posição, só sinaliza. */
+  tradeValueUsd: number;
+  /** Horário de Brasília. */
+  schedule: { enabled: boolean; start: string; end: string };
+  /** Entrar com a vela em movimento (só combinações aprovadas no teste com velas de 1 min reais). */
+  earlyEntry: boolean;
+}
+
+export const DEFAULT_OPERATION: OperationSettings = { tradeValueUsd: 0, schedule: { enabled: false, start: "09:00", end: "18:00" }, earlyEntry: false };
 
 export const PROFILE_LABELS: Record<ProfileId, string> = {
   equilibrado: "Equilibrado (alvo 1R)",

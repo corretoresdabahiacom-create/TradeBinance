@@ -84,6 +84,7 @@ const cfgEnv = {
   BOT_STRATEGIES: "range_breakout",
   REQUIRE_ELIGIBILITY: "false",
   PAPER_START_BALANCE: "10000",
+  BOT_DEFAULT_TRADE_VALUE_USDT: "1000000",
 };
 
 /** Worker falso só com o botão de emergência; o teste muda `state` quando quiser. */

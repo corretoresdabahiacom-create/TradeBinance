@@ -13,6 +13,7 @@ import { CandleChart } from "../components/CandleChart";
 import { ManualEntryForm } from "../components/ManualEntryForm";
 import { DemoAccountCard } from "../components/DemoAccountCard";
 import { AwaySummary } from "../components/AwaySummary";
+import { AdminLock } from "../components/AdminLock";
 import { ThemeToggle } from "../components/ThemeToggle";
 import { InstallButton } from "../components/InstallButton";
 import { AlertsPanel } from "../components/AlertsPanel";
@@ -91,6 +92,7 @@ export function MarketDashboardPage({ symbol = "BTCUSDT" }: MarketDashboardPageP
             </span>
           </div>
           <div style={{ display: "flex", gap: 8, alignItems: "flex-start" }}>
+            <AdminLock />
             <ThemeToggle />
             <InstallButton />
             <HelpButton />
@@ -120,15 +122,15 @@ export function MarketDashboardPage({ symbol = "BTCUSDT" }: MarketDashboardPageP
           <CandleChart symbol={symbol} events={botEvents} bots={botControl.bots} />
         </SectionBoundary>
 
+        <SectionBoundary name="entrada manual">
+          <ManualEntryForm symbol={symbol} control={botControl.control} editable={botControl.editable} events={botEvents ?? []} />
+        </SectionBoundary>
+
         {(botControl.control?.mode ?? "paper") === "paper" && (
           <SectionBoundary name="conta demo">
             <DemoAccountCard control={botControl.control} editable={botControl.editable} />
           </SectionBoundary>
         )}
-
-        <SectionBoundary name="entrada manual">
-          <ManualEntryForm symbol={symbol} control={botControl.control} editable={botControl.editable} />
-        </SectionBoundary>
 
         <SectionBoundary name="avisos">
           <AlertsPanel />
@@ -173,7 +175,15 @@ export function MarketDashboardPage({ symbol = "BTCUSDT" }: MarketDashboardPageP
           />
         </SectionBoundary>
 
-        <Level3Detail summary={summary} botEvents={botEvents} botError={botError} symbol={symbol} />
+        <Level3Detail
+          summary={summary}
+          botEvents={botEvents}
+          botError={botError}
+          symbol={symbol}
+          control={botControl.control}
+          saveControl={botControl.save}
+          controlEditable={botControl.editable}
+        />
 
         <footer style={{ fontSize: 11, color: "var(--text-muted)", textAlign: "center", padding: "8px 0" }}>
           Trade Binance · dados da Binance Futures (aggTrade) agregados por minuto. Nenhum valor exibido é simulado. Não é recomendação de

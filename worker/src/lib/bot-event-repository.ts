@@ -15,6 +15,7 @@ export interface BotEventQuery {
   limit: number;
   types?: string[];
   sinceMs?: number;
+  untilMs?: number;
 }
 
 export interface BotEventStore {
@@ -28,6 +29,8 @@ const ALLOWED_TYPES = new Set([
   "bot_config_error",
   "eligibility_report",
   "signal",
+  "pre_signal",
+  "early_report",
   "entry_rejected",
   "position_opened",
   "protection_failed",
@@ -98,6 +101,10 @@ export class D1BotEventStore implements BotEventStore {
       where.push("ts >= ?");
       binds.push(q.sinceMs);
     }
+    if (q.untilMs !== undefined) {
+      where.push("ts <= ?");
+      binds.push(q.untilMs);
+    }
     if (q.types && q.types.length > 0) {
       where.push(`type IN (${q.types.map(() => "?").join(",")})`);
       binds.push(...q.types);
@@ -136,7 +143,7 @@ export class InMemoryBotEventStore implements BotEventStore {
 
   async recent(q: BotEventQuery): Promise<BotEventRecord[]> {
     return this.events
-      .filter((e) => (q.sinceMs === undefined || e.ts >= q.sinceMs) && (!q.types?.length || q.types.includes(e.type)))
+      .filter((e) => (q.sinceMs === undefined || e.ts >= q.sinceMs) && (q.untilMs === undefined || e.ts <= q.untilMs) && (!q.types?.length || q.types.includes(e.type)))
       .sort((a, b) => b.ts - a.ts)
       .slice(0, q.limit);
   }

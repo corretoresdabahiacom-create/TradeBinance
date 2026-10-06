@@ -57,7 +57,7 @@ export interface LatencyStat {
   p95: number | null;
   last: number | null;
 }
-export type LatencyInfo = Record<"signal" | "rest" | "order" | "stream" | "slippage", LatencyStat> & { clockOffsetMs: number | null };
+export type LatencyInfo = Record<"signal" | "rest" | "order" | "stream" | "slippage", LatencyStat> & { exit?: LatencyStat; clockOffsetMs: number | null };
 
 /** Sem aviso do connector por mais que isto = sem sinal de vida (ele avisa a cada ~30 s). */
 export const BOT_STALE_MS = 120_000;

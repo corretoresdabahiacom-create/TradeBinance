@@ -7,10 +7,11 @@ import { averageTrueRange, closedCandlesOnly } from "../signals/indicators";
 import { fitTriggerPrice } from "../exchange/filters";
 import { ALL_STRATEGIES, strategyById } from "../signals/strategies";
 import { loadClosedCandles, loadFundingHistory } from "../backtest/data";
+import { buildEarlyReport, detectEarly, EARLY_CHECKPOINTS, partialBar } from "../backtest/intrabar";
 import { makeFundingLookup } from "../backtest/engine";
 import { decisionToSignal, directionLabel, PatternEngine, type PendingBase } from "../patterns/engine";
 import { SettingsSource, uploadOccurrences } from "../patterns/worker-sync";
-import { DEFAULT_SETTINGS, type BotSettings } from "../patterns/settings";
+import { DEFAULT_OPERATION, DEFAULT_SETTINGS, insideSchedule, type BotSettings, type OperationSettings } from "../patterns/settings";
 import type { Candle, StrategySignal } from "../signals/types";
 import { logger } from "../logger";
 import { ControlSource, DEFAULT_CONTROL, type ControlState } from "./control";
@@ -44,6 +45,24 @@ const APP_SEEN_FRESH_MS = 3 * 60_000;
 const BACKTEST_EXIT_SLIPPAGE_PCT = 0.02;
 const FEE_PCT_PER_SIDE = 0.05;
 
+/** Quanto o preço pode andar desde o sinal antes de a entrada virar "atrasada" (a favor) ou "contra" (rumo ao stop), em R. */
+const MAX_CHASE_R = 0.3;
+const MAX_ADVERSE_R = 0.5;
+
+/**
+ * Compara o preço ATUAL com o do sinal. A favor demais → entrada atrasada (alvo mais perto, stop mais longe). Contra demais
+ * → o preço já caminha para o stop. Nos dois casos não entra.
+ */
+export function chaseProblem(direction: "LONG" | "SHORT", signalPrice: number, stop: number, now: number): string | null {
+  const risk = Math.abs(signalPrice - stop);
+  if (!(risk > 0) || !(signalPrice > 0) || !(now > 0)) return null;
+  const moveR = ((now - signalPrice) / risk) * (direction === "LONG" ? 1 : -1);
+  const pct = (Math.abs(now - signalPrice) / signalPrice) * 100;
+  if (moveR > MAX_CHASE_R) return `Entrada atrasada: desde o sinal o preço já andou ${pct.toFixed(2)}% a favor (${moveR.toFixed(2)}R); entrar agora pioraria risco/retorno.`;
+  if (moveR < -MAX_ADVERSE_R) return `Preço já andou ${pct.toFixed(2)}% contra desde o sinal (${(-moveR).toFixed(2)}R rumo ao stop); sinal descartado.`;
+  return null;
+}
+
 /** Registra os tempos reais de cada chamada à Binance (ver latency.ts). */
 const TIMING_HOOKS = {
   onTiming: (method: string, path: string, ms: number, ok: boolean) => {
@@ -58,6 +77,8 @@ const TIMING_HOOKS = {
 /** Sinal só é aceito se o candle fechou há pouco — nunca age em candle velho (ex.: após reinício). */
 const MAX_SIGNAL_AGE_MS = 120_000;
 const ELIGIBILITY_REFRESH_MS = 24 * 3_600_000;
+/** Teste da vela em movimento: começa 30 s depois de ligar (não atrasa a partida) e repete a cada 24 h. */
+const EARLY_START_DELAY_MS = 30_000;
 const FUNDING_CACHE_MS = 10 * 60_000;
 const SETTINGS_POLL_MS = 60_000;
 /** O botão de emergência é lido com frequência própria: precisa agir em segundos, não a cada ciclo. */
@@ -114,6 +135,13 @@ export class TradingBot {
   private tickInFlight: Promise<void> | null = null;
   private eligible = new Set<string>();
   private eligibilityAt = 0;
+  /** Combinações aprovadas no teste da vela em movimento (velas de 1 min reais). */
+  private earlyEligible = new Set<string>();
+  private earlyTimer: ReturnType<typeof setTimeout> | null = null;
+  private earlyRunning = false;
+  /** Checagens já feitas (símbolo|tempo|abertura da vela|minuto) e entradas antecipadas por vela. */
+  private readonly earlySeen = new Set<string>();
+  private readonly earlyTraded = new Set<string>();
   private readonly settingsSource: SettingsSource | null;
   private readonly controlSource: ControlSource | null;
   private control: ControlState = DEFAULT_CONTROL;
@@ -189,6 +217,20 @@ export class TradingBot {
 
   private get settings(): BotSettings {
     return this.settingsSource?.get() ?? DEFAULT_SETTINGS;
+  }
+
+  /** Valor por operação, horário e entrada antecipada definidos no painel (sem painel: valor do .env, padrão 0). */
+  private get operation(): OperationSettings {
+    if (this.settingsSource?.loaded) return this.settings.operation;
+    return { ...DEFAULT_OPERATION, tradeValueUsd: this.cfg.defaultTradeValueUsd };
+  }
+
+  /** Motivo para NÃO abrir posição agora pelo que o usuário definiu no painel (valor 0 ou fora do horário). */
+  private operationBlocks(now: number): string | null {
+    const op = this.operation;
+    if (!(op.tradeValueUsd > 0)) return "Valor por operação = 0 no aplicativo: o robô só sinaliza. Defina o valor em Robô e sinais.";
+    if (!insideSchedule(op.schedule, now)) return `Fora do horário de operação (${op.schedule.start}–${op.schedule.end}, Brasília): só sinal.`;
+    return null;
   }
 
   /** Estratégias liberadas no .env E ligadas no aplicativo. */
@@ -307,6 +349,7 @@ export class TradingBot {
     }
     if (this.stopRequested) return; // pediram para parar durante a inicialização
     this.scheduleControlPoll();
+    if (this.cfg.earlyBacktestDays > 0) this.earlyTimer = setTimeout(() => void this.refreshEarly(), EARLY_START_DELAY_MS);
     this.startedAt = Date.now();
     this.running = true;
     void this.tick();
@@ -333,6 +376,8 @@ export class TradingBot {
     } catch (err) {
       if (this.cfg.mode !== "paper") throw err;
     }
+    // Dados de mercado (produção) usados no pré-sinal: relógio da Binance de produção também.
+    if (this.market !== this.trading) await this.market.syncTime().catch(() => undefined);
 
     const info = await this.trading.exchangeInfo();
     for (const s of this.cfg.symbols) this.rules.set(s, parseSymbolRules(info as never, s));
@@ -401,6 +446,7 @@ export class TradingBot {
     this.running = false;
     if (this.timer) clearTimeout(this.timer);
     if (this.controlTimer) clearTimeout(this.controlTimer);
+    if (this.earlyTimer) clearTimeout(this.earlyTimer);
     if (this.tickInFlight) await this.tickInFlight.catch(() => undefined);
   }
 
@@ -617,8 +663,14 @@ export class TradingBot {
     for (const i of this.cfg.intervals) {
       const ms = INTERVAL_MS[i];
       if (!ms) continue;
-      const wait = Math.floor(now / ms) * ms + ms + CLOSE_GRACE_MS - now;
+      const barOpen = Math.floor(now / ms) * ms;
+      const wait = barOpen + ms + CLOSE_GRACE_MS - now;
       if (wait > 0 && wait < next) next = wait;
+      // Pontos de checagem da vela em movimento (ex.: 5 e 10 min da vela de 15 min).
+      for (const k of EARLY_CHECKPOINTS[i] ?? []) {
+        const w = barOpen + k * 60_000 + CLOSE_GRACE_MS - now;
+        if (w > 0 && w < next) next = w;
+      }
     }
     return Math.max(250, next);
   }
@@ -921,6 +973,114 @@ export class TradingBot {
     );
   }
 
+  /**
+   * Teste da ENTRADA COM A VELA EM MOVIMENTO com velas de 1 min reais da Binance (roda aqui, no Railway).
+   * Só as combinações aprovadas podem entrar antes do fechamento — e só com a opção ligada no aplicativo.
+   */
+  private async refreshEarly(): Promise<void> {
+    if (this.earlyRunning || this.stopRequested) return;
+    this.earlyRunning = true;
+    const sym = this.primarySymbol;
+    try {
+      const funding = new Map<string, (t: number) => number | undefined>();
+      for (const s of this.cfg.symbols) funding.set(s, makeFundingLookup(await loadFundingHistory(this.market, s, this.cfg.earlyBacktestDays)));
+      const report = await buildEarlyReport(this.market, {
+        symbols: this.cfg.symbols,
+        intervals: this.cfg.intervals,
+        days: this.cfg.earlyBacktestDays,
+        strategies: this.cfg.strategies.map((id) => strategyById(id)!),
+        fundingAt: (s) => funding.get(s) ?? (() => undefined),
+      });
+      this.earlyEligible = new Set(report.results.filter((r) => r.eligible).map((r) => comboKey(r.symbol, r.interval, r.strategyId)));
+      this.events.emit(
+        sym,
+        "early_report",
+        "info",
+        `Teste da vela em movimento (${report.days} dias, velas de 1 min reais): ${this.earlyEligible.size} de ${report.results.length} combinações aprovadas.`,
+        {
+          days: report.days,
+          generatedAt: report.generatedAt,
+          checkpoints: report.checkpoints,
+          minuteCandles: report.minuteCandles,
+          combosTested: report.combosTested,
+          results: report.results.map((r) => ({
+            symbol: r.symbol,
+            interval: r.interval,
+            strategyId: r.strategyId,
+            strategyName: r.strategyName,
+            eligible: r.eligible,
+            reason: r.reason,
+            validation: r.validation,
+            development: r.development,
+          })),
+        }
+      );
+    } catch (err) {
+      this.earlyEligible = new Set(); // sem teste atualizado, nada entra antes do fechamento
+      this.events.emit(sym, "error", "warning", `Teste da vela em movimento falhou; nenhuma entrada antecipada até o próximo: ${(err as Error).message}`);
+    } finally {
+      this.earlyRunning = false;
+      if (!this.stopRequested) this.earlyTimer = setTimeout(() => void this.refreshEarly(), ELIGIBILITY_REFRESH_MS);
+    }
+  }
+
+  /**
+   * Vela EM MOVIMENTO: nos pontos de checagem (5 e 10 min da vela de 15 min; 20 e 40 min da de 1 h) monta a vela parcial
+   * com as velas de 1 min reais e roda as estratégias. Dispara → "pré-sinal" no painel. Se a combinação foi aprovada no
+   * teste com 1 min e a opção estiver ligada, entra já (mesmas travas de risco, custos e atrasos de sempre).
+   */
+  private async checkEarly(symbol: string, interval: string, now: number): Promise<void> {
+    const checkpoints = EARLY_CHECKPOINTS[interval];
+    const ms = INTERVAL_MS[interval];
+    if (!checkpoints || !ms) return;
+    const serverNow = this.market.serverNow();
+    const barOpen = Math.floor(serverNow / ms) * ms;
+    const elapsedMin = Math.floor((serverNow - barOpen) / 60_000);
+    const closed = (this.recentCandles.get(`${symbol}|${interval}`) ?? []).filter((c) => c.closeTime < barOpen);
+    if (closed.length === 0) return;
+    const enabled = new Set(this.activeStrategies().map((s) => s.id as string));
+    for (const k of checkpoints) {
+      if (elapsedMin < k) continue;
+      const seenKey = `${symbol}|${interval}|${barOpen}|${k}`;
+      if (this.earlySeen.has(seenKey)) continue;
+      this.earlySeen.add(seenKey);
+      if (this.earlySeen.size > 500) this.earlySeen.delete(this.earlySeen.values().next().value as string);
+      const minutes = (await this.market.klines(symbol, "1m", k + 2, barOpen)).filter((c) => c.closeTime < serverNow);
+      const partial = partialBar(new Map(minutes.map((c) => [c.openTime, c])), barOpen, k);
+      if (!partial) continue;
+      const fundingRate = await this.fundingRate(symbol);
+      for (const strategyId of this.cfg.strategies) {
+        if (!enabled.has(strategyId)) continue;
+        const strategy = strategyById(strategyId)!;
+        const signal = detectEarly(strategy, closed, partial, symbol, interval, fundingRate);
+        if (!signal) continue;
+        const key = comboKey(symbol, interval, strategyId);
+        const validated = this.earlyEligible.has(key);
+        const tradedKey = `${symbol}|${interval}|${barOpen}|${strategyId}`;
+        if (this.earlyTraded.has(tradedKey)) continue;
+        this.events.emit(symbol, "pre_signal", "info", `Pré-sinal ${signal.direction} (${signal.strategyName}) com a vela de ${interval} em movimento (${k} min).`, {
+          interval,
+          direction: signal.direction,
+          strategyId,
+          strategyName: signal.strategyName,
+          candleOpenTime: barOpen,
+          checkpointMin: k,
+          price: partial.close,
+          entryReference: signal.entryReference,
+          stopLoss: signal.stopLoss,
+          takeProfit: signal.takeProfit,
+          validated,
+          reason: signal.reasons[0] ?? null,
+        });
+        if (!validated || !this.operation.earlyEntry || this.positions.has(symbol)) continue;
+        this.earlyTraded.add(tradedKey);
+        if (this.earlyTraded.size > 500) this.earlyTraded.delete(this.earlyTraded.values().next().value as string);
+        await this.tryEnter({ ...signal, candleCloseTime: partial.closeTime }, now);
+        return; // uma entrada por vela
+      }
+    }
+  }
+
   private async fundingRate(symbol: string): Promise<number | undefined> {
     const cached = this.fundingCache.get(symbol);
     if (cached && Date.now() - cached.at < FUNDING_CACHE_MS) return cached.rate;
@@ -977,6 +1137,11 @@ export class TradingBot {
           } catch (err) {
             this.events.emit(symbol, "error", "warning", `Erro em ${symbol} ${interval}: ${(err as Error).message}`);
           }
+          try {
+            await this.checkEarly(symbol, interval, now);
+          } catch (err) {
+            this.events.emit(symbol, "error", "warning", `Erro no pré-sinal ${symbol} ${interval}: ${(err as Error).message}`);
+          }
         }
       }
     } catch (err) {
@@ -993,7 +1158,7 @@ export class TradingBot {
     if (candles.length === 0) return;
 
     // 1) Acompanha a posição deste símbolo, se ela pertence a este timeframe.
-    this.recentCandles.set(`${symbol}|${interval}`, candles.slice(-40));
+    this.recentCandles.set(`${symbol}|${interval}`, candles.slice(-60));
     const pos = this.positions.get(symbol);
     if (pos && pos.interval === interval) await this.managePosition(pos, candles, now);
 
@@ -1021,6 +1186,10 @@ export class TradingBot {
         signal,
         eligible: isEligible,
       });
+      if (this.earlyTraded.has(`${symbol}|${interval}|${last.openTime}|${strategyId}`)) {
+        this.events.emit(symbol, "entry_rejected", "info", "Sinal confirmado no fechamento: o robô já entrou nesta vela com ela em movimento.", { strategyId, interval });
+        continue;
+      }
       if (!isEligible) {
         this.events.emit(symbol, "entry_rejected", "info", "Sinal não operado: combinação não passou no backtest de elegibilidade.", {
           strategyId,
@@ -1110,6 +1279,11 @@ export class TradingBot {
       this.events.emit(symbol, "entry_rejected", "info", blocked, { strategyId: signal.strategyId });
       return;
     }
+    const opBlock = this.operationBlocks(now);
+    if (opBlock) {
+      this.events.emit(symbol, "entry_rejected", "info", opBlock, { strategyId: signal.strategyId });
+      return;
+    }
     const gate = canOpenPosition(this.risk, this.limits, symbol, now);
     if (!gate.ok) {
       this.events.emit(symbol, "entry_rejected", "info", gate.reason, { strategyId: signal.strategyId });
@@ -1120,6 +1294,12 @@ export class TradingBot {
     latency.add("signal", this.trading.serverNow() - signal.candleCloseTime);
     const rules = this.rules.get(symbol)!;
     const [balance, ref] = await Promise.all([this.executor.balance(), this.executor.referencePrice(symbol)]);
+    // Comparação de preço: o sinal foi calculado num preço; se o mercado já andou muito desde então, entrar agora é outra operação.
+    const chase = chaseProblem(signal.direction, signal.entryReference, signal.stopLoss, ref);
+    if (chase) {
+      this.events.emit(symbol, "entry_rejected", "info", chase, { strategyId: signal.strategyId, ref, entryReference: signal.entryReference });
+      return;
+    }
     const costs = await this.measuredCosts(symbol, signal.interval, ref);
     const planned = planOrder({
       direction: signal.direction,
@@ -1130,7 +1310,8 @@ export class TradingBot {
       rules,
       riskPerTradePct: this.cfg.riskPerTradePct,
       maxLeverage: this.cfg.maxLeverage,
-      maxPositionNotionalUsdt: this.cfg.maxPositionNotionalUsdt,
+      // Valor por operação do painel é TETO: o tamanho por risco do .env continua valendo se for menor.
+      maxPositionNotionalUsdt: Math.min(this.cfg.maxPositionNotionalUsdt > 0 ? this.cfg.maxPositionNotionalUsdt : Infinity, this.operation.tradeValueUsd),
       riskDistance: DEFAULT_BACKTEST_CONFIG.riskDistance,
       costPct: costs.totalPct + 0.05, // + slippage extra de stop, como no backtest
     });
@@ -1200,6 +1381,15 @@ export class TradingBot {
       }
       return;
     }
+    // Comparação do preço de saída com o gatilho (stop/alvo): quanto escorregou de verdade.
+    let exitSlippagePct: number | null = null;
+    if (outcome.exitPrice && (outcome.exitReason === "stop" || outcome.exitReason === "target")) {
+      const trigger = Number(outcome.exitReason === "stop" ? pos.stopTrigger : pos.targetTrigger);
+      if (trigger > 0) {
+        exitSlippagePct = ((trigger - outcome.exitPrice) / trigger) * 100 * (pos.direction === "LONG" ? 1 : -1);
+        latency.add("exit", exitSlippagePct);
+      }
+    }
     this.positions.delete(pos.symbol);
     this.risk.blockedSymbols.delete(pos.symbol); // alerta crítico anterior desta posição deixa de valer
     registerClose(this.risk, pos.symbol, outcome.resultUsd, now);
@@ -1216,6 +1406,7 @@ export class TradingBot {
         resultR: pos.riskUsd > 0 ? outcome.resultUsd / pos.riskUsd : null,
         exitReason: outcome.exitReason,
         exitPrice: outcome.exitPrice ?? null,
+        exitSlippagePct,
         entryPrice: pos.entryPrice,
         direction: pos.direction,
         openedAt: pos.openedAt,

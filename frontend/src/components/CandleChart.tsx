@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useLiveCandles, type LiveSource } from "../hooks/useLiveCandles";
 import type { BotEvent } from "../hooks/useBotEvents";
 import { buildOverlays, INTERVAL_MS, type ChartCandle } from "../lib/chart-overlays";
@@ -6,8 +6,6 @@ import { fmtNum } from "../lib/format";
 import { LatencyPanel } from "./LatencyPanel";
 import type { BotStatusRow } from "../types/bot-control";
 
-const W = 900;
-const H = 380;
 const PAD = { l: 8, r: 100, t: 10, b: 22 };
 const VOL_H = 56;
 
@@ -28,7 +26,21 @@ const price = (v: number) => fmtNum(v, v >= 1000 ? 1 : 4, 0);
 export function CandleChart({ symbol, events, bots = [] }: { symbol: string; events: BotEvent[] | null; bots?: BotStatusRow[] }) {
   const [interval, setInterval_] = useState<"15m" | "1h">("15m");
   const [hover, setHover] = useState<number | null>(null);
-  const { candles, error, updatedAt, source, restPath, stats, book } = useLiveCandles(symbol, interval);
+  const { candles: allCandles, error, updatedAt, source, restPath, stats, book } = useLiveCandles(symbol, interval);
+  // Desenho na largura REAL do aparelho (no celular o gráfico fica alto e legível, com menos velas).
+  const boxRef = useRef<HTMLDivElement | null>(null);
+  const [boxW, setBoxW] = useState(900);
+  useEffect(() => {
+    const el = boxRef.current;
+    if (!el || typeof ResizeObserver === "undefined") return;
+    const ro = new ResizeObserver((entries) => setBoxW(Math.max(300, Math.round(entries[0].contentRect.width))));
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [allCandles !== null && allCandles.length > 0]);
+  const W = boxW;
+  const H = boxW < 600 ? 320 : 380;
+  const maxBars = Math.max(30, Math.floor((W - PAD.l - PAD.r) / 7));
+  const candles = useMemo(() => (allCandles ? allCandles.slice(-maxBars) : null), [allCandles, maxBars]);
   const spreadPct = book ? ((book.ask - book.bid) / ((book.ask + book.bid) / 2)) * 100 : null;
   const ov = useMemo(() => (candles ? buildOverlays(events ?? [], symbol, interval, candles, Date.now()) : null), [events, symbol, interval, candles]);
 
@@ -64,7 +76,7 @@ export function CandleChart({ symbol, events, bots = [] }: { symbol: string; eve
       t0,
       ms,
     };
-  }, [candles, ov, interval]);
+  }, [candles, ov, interval, W, H]);
 
   const head = (
     <div style={{ display: "flex", justifyContent: "space-between", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
@@ -165,6 +177,7 @@ export function CandleChart({ symbol, events, bots = [] }: { symbol: string; eve
           </>
         )}
       </div>
+      <div ref={boxRef} style={{ width: "100%" }} />
       <svg viewBox={`0 0 ${W} ${H}`} role="img" aria-label={`Gráfico de velas de ${symbol}`} style={{ width: "100%", height: "auto", display: "block" }} onMouseLeave={() => setHover(null)}>
         {ticks.map((p) => (
           <g key={p}>
@@ -219,7 +232,7 @@ export function CandleChart({ symbol, events, bots = [] }: { symbol: string; eve
             </polygon>
           );
         })}
-        {candles.filter((_, i) => i % Math.ceil(candles.length / 8) === 0).map((c) => (
+        {candles.filter((_, i) => i % Math.ceil(candles.length / Math.max(3, Math.floor(W / 130))) === 0).map((c) => (
           <text key={c.t} x={geo.x(c.t)} y={H - 6} fontSize={10} textAnchor="middle" style={{ fill: "var(--text-muted)" }}>
             {hhmm(c.t)}
           </text>

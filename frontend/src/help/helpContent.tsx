@@ -806,6 +806,44 @@ export const HELP_SECTIONS: Array<HelpSection & { group: (typeof HELP_GROUPS)[nu
     ),
   },
   {
+    id: "comprar-vender",
+    group: "Robô",
+    title: "Comprar / Vender, destravar e vela em movimento",
+    keywords: "comprar vender long short destravar senha 30 minutos pre-sinal vela em movimento valor horario iniciar finalizar catalogo",
+    body: (
+      <>
+        <Defs
+          items={[
+            ["COMPRAR (LONG)", "Você ganha se o preço SUBIR depois da entrada; perde se cair."],
+            ["VENDER (SHORT)", "Você ganha se o preço CAIR depois da entrada; perde se subir (nos futuros dá para vender sem ter a moeda)."],
+          ]}
+        />
+        <p>
+          Os botões ficam logo abaixo do gráfico e funcionam com <strong>1 clique</strong> depois de <strong>🔒 Destravar (30 min)</strong>: a senha
+          de administrador é conferida uma vez e fica só na memória da aba. Passados 30 minutos o painel trava sozinho; destrave de novo quando
+          quiser (ou “Travar agora”). O valor da posição começa em <strong>0</strong> — informe o valor antes de operar. Quando há pré-sinal ou
+          sinal, o botão correspondente fica destacado (“sinal agora”).
+        </p>
+        <p>
+          <strong>Vela em movimento:</strong> com 5 e 10 min da vela de 15 min (20 e 40 min da de 1 h) o robô monta a vela parcial com as velas
+          de 1 min reais e roda as estratégias. Se disparar, aparece o <strong>pré-sinal</strong> no gráfico e acima dos botões. O robô, no
+          Railway, testa essa entrada antecipada no histórico real de 1 min (60 dias, mesmos critérios do backtest) e mostra o resultado em
+          “Robô e sinais”. Ele só entra antes do fechamento nas combinações aprovadas E com a opção ligada; nas demais é só aviso.
+        </p>
+        <p>
+          <strong>Robô e sinais:</strong> ▶ Iniciar / ■ Finalizar (não abre operações novas; as abertas seguem com stop), valor por operação
+          (começa em 0 = só sinaliza; é um teto) e horário de operação (Brasília). O catálogo lista os sinais do período (hoje, 7, 30 dias ou
+          datas) com o que o robô fez e o resultado real.
+        </p>
+        <p>
+          <strong>Comparação de preço:</strong> antes de entrar o robô compara o preço atual com o do sinal — se já andou mais de 0,3R a favor
+          (entrada atrasada) ou 0,5R contra, não entra. Na saída ele compara o executado com o stop/alvo e mostra o escorregamento em
+          “Tempos medidos”.
+        </p>
+      </>
+    ),
+  },
+  {
     id: "tempos-e-atrasos",
     group: "Robô",
     title: "Tempos da Binance e compensação de atrasos",

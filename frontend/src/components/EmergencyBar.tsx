@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { useAdminSession } from "../lib/admin-session";
 import type { BotEvent } from "../hooks/useBotEvents";
 import type { ControlSaveResult } from "../hooks/useBotControl";
 import { fmtTime } from "../lib/format";
@@ -112,7 +113,9 @@ const modeNext = (c: ControlState, mode: TradingMode): ControlState => ({ ...c, 
  */
 export function EmergencyBar({ control, bots, updatedAt, editable, loadError, events, save }: Props) {
   const [pending, setPending] = useState<Pending | null>(null);
-  const [token, setToken] = useState("");
+  const [typedToken, setToken] = useState(""); // só na memória desta aba
+  const admin = useAdminSession();
+  const token = admin.token ?? typedToken;
   const [typed, setTyped] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -298,10 +301,14 @@ export function EmergencyBar({ control, bots, updatedAt, editable, loadError, ev
               <input className="field-input" value={typed} onChange={(e) => setTyped(e.target.value)} autoComplete="off" style={{ maxWidth: 160 }} />
             </label>
           )}
-          <label style={{ display: "flex", flexDirection: "column", gap: 4, fontSize: 12 }}>
+          {admin.token ? (
+            <span style={{ fontSize: 12, color: "var(--bullish)" }}>🔓 Destravado — não precisa de senha</span>
+          ) : (
+            <label style={{ display: "flex", flexDirection: "column", gap: 4, fontSize: 12 }}>
             Senha de administrador (ADMIN_TOKEN)
-            <input className="field-input" type="password" autoComplete="current-password" value={token} onChange={(e) => setToken(e.target.value)} style={{ maxWidth: 280 }} />
+            <input className="field-input" type="password" autoComplete="current-password" value={typedToken} onChange={(e) => setToken(e.target.value)} style={{ maxWidth: 280 }} />
           </label>
+          )}
           {error && (
             <div role="alert" style={{ fontSize: 12, color: "var(--bearish)" }}>
               {error}

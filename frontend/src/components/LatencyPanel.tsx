@@ -49,7 +49,8 @@ export function LatencyPanel({ bots, screenDelayMs, spreadPct }: { bots: BotStat
             ) : (
               <Row label="Consulta à Binance (ida e volta)" s={l.rest} fmt={ms} hint="No Paper a execução simulada usa o livro real lido nesse tempo." />
             )}
-            <Row label="Preço executado pior que o da decisão" s={l.slippage} fmt={pct} hint="Escorregamento real na entrada (positivo = pior para você)." />
+            <Row label="Entrada: executado pior que o da decisão" s={l.slippage} fmt={pct} hint="Escorregamento real na entrada (positivo = pior para você)." />
+            <Row label="Saída: executado pior que o stop/alvo" s={l.exit} fmt={pct} hint="Comparação do preço de saída com o gatilho (positivo = pior para você)." />
           </tbody>
         </table>
       )}
