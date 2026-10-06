@@ -246,6 +246,14 @@ export class FuturesClient {
     return { markPrice: Number(body.markPrice), lastFundingRate: Number(body.lastFundingRate) };
   }
 
+  /** Livro de ofertas (público): as `limit` melhores ofertas de cada lado, [preço, quantidade]. */
+  async depth(symbol: string, limit = 20): Promise<{ bids: Array<[number, number]>; asks: Array<[number, number]> }> {
+    const body = await this.request<{ bids?: string[][]; asks?: string[][] }>("GET", "/fapi/v1/depth", { symbol, limit }, false);
+    const rows = (v: string[][] | undefined): Array<[number, number]> =>
+      (v ?? []).map((r) => [Number(r[0]), Number(r[1])] as [number, number]).filter(([p, q]) => Number.isFinite(p) && Number.isFinite(q) && p > 0 && q > 0);
+    return { bids: rows(body.bids), asks: rows(body.asks) };
+  }
+
   /**
    * Histórico de funding LIQUIDADO (público). Usado tanto pelo backtest
    * quanto pelo bot ao vivo — os dois enxergam exatamente a mesma fonte

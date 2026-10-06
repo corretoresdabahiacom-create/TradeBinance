@@ -1,11 +1,15 @@
 /**
- * Controle de emergência do robô, comandado pelo aplicativo.
+ * Controle do robô, comandado pelo aplicativo.
  *
  *   halt = "none"      → opera normalmente
  *   halt = "pause"     → nenhuma entrada nova; posições abertas seguem protegidas e gerenciadas
  *   halt = "emergency" → nenhuma entrada nova E o robô fecha a mercado as posições que ELE abriu
  *   disconnect = true  → além de emergência, o robô para de usar a conta da Binance
  *                        (nenhuma chamada privada) até alguém religar
+ *   stopAll = true     → PARAR TUDO: além de desconectar, o robô para de ler candles e a coleta
+ *                        deixa de ler o mercado e de enviar dados; só consulta este controle
+ *                        (a cada ~10 s) para saber quando religar
+ *   mode               → Paper / Testnet / Real escolhido no aplicativo (null = o do connector)
  *
  * Só o ADMIN_TOKEN muda isto. O estado fica no banco: sobrevive a
  * reinício do robô e vale mesmo com o computador desligado.
@@ -16,12 +20,19 @@
 export type HaltMode = "none" | "pause" | "emergency";
 export const HALT_MODES: HaltMode[] = ["none", "pause", "emergency"];
 
+export type TradingModeName = "paper" | "testnet" | "live";
+export const TRADING_MODES: TradingModeName[] = ["paper", "testnet", "live"];
+
 export interface ControlState {
   halt: HaltMode;
   disconnect: boolean;
+  /** PARAR TUDO: fecha as posições do robô, larga a conta e para de ler candles e de enviar dados. */
+  stopAll: boolean;
+  /** Modo escolhido no aplicativo; null = o modo do TRADING_MODE configurado no connector. */
+  mode: TradingModeName | null;
 }
 
-export const DEFAULT_CONTROL: ControlState = { halt: "none", disconnect: false };
+export const DEFAULT_CONTROL: ControlState = { halt: "none", disconnect: false, stopAll: false, mode: null };
 
 export type ControlResult = { ok: true; control: ControlState } | { ok: false; errors: string[] };
 
@@ -31,11 +42,15 @@ export function validateControl(input: unknown): ControlResult {
   const errors: string[] = [];
   if (!HALT_MODES.includes(o.halt as HaltMode)) errors.push("halt precisa ser none, pause ou emergency.");
   if (typeof o.disconnect !== "boolean") errors.push("disconnect precisa ser verdadeiro/falso.");
+  if (o.stopAll !== undefined && typeof o.stopAll !== "boolean") errors.push("stopAll precisa ser verdadeiro/falso.");
+  if (o.mode !== undefined && o.mode !== null && !TRADING_MODES.includes(o.mode as TradingModeName)) errors.push("mode precisa ser paper, testnet, live ou nulo.");
   if (errors.length) return { ok: false, errors };
-  const disconnect = o.disconnect === true;
-  // Desconectar implica emergência: nunca fica "desconectado mas operando".
+  const stopAll = o.stopAll === true;
+  // Parar tudo implica desconectar, e desconectar implica emergência: nunca fica "parado mas operando".
+  const disconnect = stopAll || o.disconnect === true;
   const halt = disconnect ? "emergency" : (o.halt as HaltMode);
-  return { ok: true, control: { halt, disconnect } };
+  const mode = (o.mode ?? null) as TradingModeName | null;
+  return { ok: true, control: { halt, disconnect, stopAll, mode } };
 }
 
 export interface ControlStore {
@@ -47,8 +62,9 @@ const CREATE_SQL =
   "CREATE TABLE IF NOT EXISTS bot_control (id INTEGER PRIMARY KEY CHECK (id = 1), halt TEXT NOT NULL, disconnect INTEGER NOT NULL, updated_at INTEGER NOT NULL)";
 
 /**
- * Cria a tabela sozinha se faltar (quem atualiza o Worker sem rodar o
- * schema.sql de novo não fica sem o botão de emergência).
+ * Cria a tabela sozinha se faltar e acrescenta as colunas novas (stop_all,
+ * mode) em bancos criados por versões antigas — quem atualiza o Worker sem
+ * rodar o schema.sql de novo não fica sem o botão.
  */
 export class D1ControlStore implements ControlStore {
   private ready = false;
@@ -57,16 +73,20 @@ export class D1ControlStore implements ControlStore {
   private async ensure(): Promise<void> {
     if (this.ready) return;
     await this.db.prepare(CREATE_SQL).run();
+    const cols = await this.db.prepare("SELECT name FROM pragma_table_info('bot_control')").all<{ name: string }>();
+    const have = new Set((cols.results ?? []).map((c) => c.name));
+    if (!have.has("stop_all")) await this.db.prepare("ALTER TABLE bot_control ADD COLUMN stop_all INTEGER NOT NULL DEFAULT 0").run();
+    if (!have.has("mode")) await this.db.prepare("ALTER TABLE bot_control ADD COLUMN mode TEXT").run();
     this.ready = true;
   }
 
   async get() {
     await this.ensure();
     const row = await this.db
-      .prepare("SELECT halt, disconnect, updated_at FROM bot_control WHERE id = 1")
-      .first<{ halt: string; disconnect: number; updated_at: number }>();
+      .prepare("SELECT halt, disconnect, stop_all, mode, updated_at FROM bot_control WHERE id = 1")
+      .first<{ halt: string; disconnect: number; stop_all: number; mode: string | null; updated_at: number }>();
     if (!row) return { control: DEFAULT_CONTROL, updatedAt: null };
-    const v = validateControl({ halt: row.halt, disconnect: row.disconnect === 1 });
+    const v = validateControl({ halt: row.halt, disconnect: row.disconnect === 1, stopAll: row.stop_all === 1, mode: row.mode });
     return v.ok ? { control: v.control, updatedAt: row.updated_at } : { control: DEFAULT_CONTROL, updatedAt: null };
   }
 
@@ -74,9 +94,9 @@ export class D1ControlStore implements ControlStore {
     await this.ensure();
     await this.db
       .prepare(
-        "INSERT INTO bot_control (id, halt, disconnect, updated_at) VALUES (1, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET halt = excluded.halt, disconnect = excluded.disconnect, updated_at = excluded.updated_at"
+        "INSERT INTO bot_control (id, halt, disconnect, stop_all, mode, updated_at) VALUES (1, ?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET halt = excluded.halt, disconnect = excluded.disconnect, stop_all = excluded.stop_all, mode = excluded.mode, updated_at = excluded.updated_at"
       )
-      .bind(control.halt, control.disconnect ? 1 : 0, nowMs)
+      .bind(control.halt, control.disconnect ? 1 : 0, control.stopAll ? 1 : 0, control.mode, nowMs)
       .run();
   }
 }

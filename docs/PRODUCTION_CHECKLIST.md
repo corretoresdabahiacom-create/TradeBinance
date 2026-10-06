@@ -97,6 +97,10 @@ precisa ser confirmado com suas próprias mãos antes de ir ao ar.
 - [ ] Abrir uma posição manual na testnet: o robô deve colocar o stop de
       emergência e bloquear o símbolo até ela fechar.
 - [ ] `READ_TOKEN` definido no Worker.
+- [ ] Conferir que **Religar tudo** volta PAUSADO (só Liberar opera) e que, 1 min depois de PARAR TUDO, o connector para de consultar o painel; no Paper, conferir o card “Conta demo” (saldo, taxas, funding) e que ele sobrevive a um reinício.
+- [ ] Testar **PARAR TUDO** e **Religar tudo** no painel: “robô confirmou às …”, “Trabalhando agora” muda para parado e o log do
+      Railway para de mostrar leitura de candles/envio.
+- [ ] Testar a troca Paper → Testnet no painel (chaves da testnet no Railway) antes de pensar em Real.
 - [ ] Chave real: só Reading + Futures, IP restrito, sub-conta, One-way Mode.
 
 ## Regras absolutas do projeto (não negociáveis, válidas para sempre)

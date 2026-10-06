@@ -17,6 +17,9 @@ import {
 } from "./lib/bot-settings";
 import { D1PushStore, InMemoryPushStore, validateSubscription, type PushStore } from "./lib/push-store";
 import { D1ControlStore, InMemoryControlStore, validateControl, type ControlStore } from "./lib/bot-control";
+import { D1ManualOrderStore, InMemoryManualOrderStore, validateNewOrder, validateResult, type ManualOrderStore } from "./lib/manual-orders";
+import { D1PaperAccountStore, InMemoryPaperAccountStore, freshPaperAccount, validatePaperAccount, type PaperAccountStore } from "./lib/paper-account";
+import { D1BotStatusStore, InMemoryBotStatusStore, validateStatus, type BotStatusStore } from "./lib/bot-status";
 import { D1PatternStore, evaluateGroup, InMemoryPatternStore, parseOccurrence, pooledRates, type PatternStore } from "./lib/pattern-repository";
 import { runAnalysisFromBars, DEFAULT_ANALYSIS_CONFIG, type FullAnalysisConfig, type MarketAnalysisSummary } from "./analysis/market-analysis-pipeline";
 import { BAR_MS, candlesFromBars, parseMinuteBar, type MinuteBar } from "./engines/bars/minute-bars";
@@ -106,6 +109,9 @@ interface Stores {
   settings: SettingsStore;
   control: ControlStore;
   push: PushStore;
+  status: BotStatusStore;
+  paper: PaperAccountStore;
+  orders: ManualOrderStore;
   persistent: boolean;
 }
 
@@ -118,6 +124,9 @@ const memory: Stores = {
   settings: new InMemorySettingsStore(),
   control: new InMemoryControlStore(),
   push: new InMemoryPushStore(),
+  status: new InMemoryBotStatusStore(),
+  paper: new InMemoryPaperAccountStore(),
+  orders: new InMemoryManualOrderStore(),
   persistent: false,
 };
 
@@ -142,6 +151,9 @@ function getStores(env: Env, url: URL): Stores | null {
       settings: new D1SettingsStore(db),
       control: new D1ControlStore(db),
       push: new D1PushStore(db),
+      status: new D1BotStatusStore(db),
+      paper: new D1PaperAccountStore(db),
+      orders: new D1ManualOrderStore(db),
       persistent: true,
     };
   }
@@ -634,7 +646,91 @@ async function handleControlGet(ctx: Ctx): Promise<Response> {
   const { control, updatedAt } = await ctx.stores.control.get();
   // appSeenAt: última vez que o painel esteve aberto — o robô usa para saber se há alguém olhando.
   const appSeenAt = await ctx.stores.push.presence();
-  return json({ control, updatedAt, editable: adminEnabled(ctx.env), appSeenAt });
+  // bots: quem está trabalhando agora (cada connector avisa a cada ~30 s). A leitura nunca derruba o controle.
+  const bots = await ctx.stores.status.list(Date.now()).catch(() => []);
+  // orders: entradas manuais da conta demo esperando o robô (só quando o Paper pode recebê-las).
+  const orders = control.stopAll || control.disconnect || (control.mode ?? "paper") !== "paper" ? [] : await ctx.stores.orders.pending(Date.now()).catch(() => []);
+  return json({ control, updatedAt, editable: adminEnabled(ctx.env), appSeenAt, bots, orders });
+}
+
+/** O painel pede uma entrada manual na conta demo. Só com o Paper ligado e a conta conectada. */
+async function handleOrderPost(ctx: Ctx): Promise<Response> {
+  if (!adminEnabled(ctx.env)) return json({ error: "Configure um ADMIN_TOKEN (diferente do INGEST_TOKEN) no Worker." }, 503);
+  if (!isAdmin(ctx.request, ctx.env)) return json({ error: "Senha de administrador incorreta." }, 401);
+  const parsed = await readJson(ctx.request);
+  if (!parsed.ok) return parsed.resp;
+  const v = validateNewOrder((parsed.body as { order?: unknown } | null)?.order);
+  if (!v.ok) return json({ error: v.error }, 400);
+  const { control } = await ctx.stores.control.get();
+  if ((control.mode ?? "paper") !== "paper") return json({ error: "Entrada manual só existe no modo Paper (conta demo)." }, 409);
+  if (control.stopAll) return json({ error: "Tudo está parado (PARAR TUDO). Use Religar tudo primeiro." }, 409);
+  if (control.disconnect || control.halt === "emergency") return json({ error: "Emergência/conta desconectada: nenhuma entrada, nem manual." }, 409);
+  const now = Date.now();
+  if ((await ctx.stores.orders.pending(now)).length >= 3) return json({ error: "Já há ordens esperando o robô. Aguarde o resultado." }, 429);
+  const order = await ctx.stores.orders.add(v.order, now);
+  return json({ order });
+}
+
+async function handleOrdersList(ctx: Ctx): Promise<Response> {
+  await ctx.stores.orders.pending(Date.now()); // vence as antigas
+  return json({ orders: await ctx.stores.orders.recent(10) });
+}
+
+/** O robô devolve o resultado de uma entrada manual. */
+async function handleOrderResult(ctx: Ctx): Promise<Response> {
+  const parsed = await readJson(ctx.request);
+  if (!parsed.ok) return parsed.resp;
+  const v = validateResult(parsed.body);
+  if (!v.ok) return json({ error: v.error }, 400);
+  const ok = await ctx.stores.orders.resolve(v.id, v.status, v.message, Date.now());
+  return json({ ok });
+}
+
+const BINANCE_KLINE_INTERVALS = new Set(["1m", "5m", "15m", "1h", "4h"]);
+
+/**
+ * Ponte para as velas OFICIAIS da Binance (REST público /fapi/v1/klines), usada pelo gráfico quando o navegador não
+ * consegue falar direto com a Binance. Devolve exatamente o que a Binance devolveu — nada é calculado aqui.
+ */
+async function handleBinanceKlines(ctx: Ctx, symbol: string): Promise<Response> {
+  const interval = ctx.url.searchParams.get("interval") ?? "15m";
+  if (!BINANCE_KLINE_INTERVALS.has(interval)) return json({ error: "interval inválido (1m, 5m, 15m, 1h, 4h)." }, 400);
+  const limit = Math.round(numberParam(ctx.url, "limit", 96, 1, 200));
+  const upstream = `https://fapi.binance.com/fapi/v1/klines?symbol=${symbol}&interval=${interval}&limit=${limit}`;
+  let resp: Response;
+  try {
+    resp = await fetch(upstream, { headers: { Accept: "application/json" }, signal: AbortSignal.timeout(8_000) });
+  } catch (err) {
+    return json({ error: `Binance não respondeu ao Worker: ${String((err as Error).message ?? err)}` }, 502);
+  }
+  if (!resp.ok) return json({ error: `Binance respondeu HTTP ${resp.status} ao Worker.` }, 502);
+  const rows = (await resp.json()) as unknown;
+  if (!Array.isArray(rows)) return json({ error: "Resposta inesperada da Binance." }, 502);
+  return json(rows, 200, { "Cache-Control": "no-store", "X-Source": "binance-fapi" });
+}
+
+/**
+ * Velas REAIS de 15m ou 1h montadas das barras de 1 minuto que o connector grava (nada é inventado:
+ * minuto sem barra não vira vela).
+ */
+async function handleCandles(ctx: Ctx, symbol: string): Promise<Response> {
+  const interval = ctx.url.searchParams.get("interval") === "1h" ? "1h" : "15m";
+  const windowMs = interval === "1h" ? 3_600_000 : 900_000;
+  const limit = Math.round(numberParam(ctx.url, "limit", 96, 10, interval === "1h" ? 100 : 160));
+  const now = Date.now();
+  const to = minuteOf(now) + BAR_MS;
+  const from = Math.floor(to / windowMs) * windowMs - (limit - 1) * windowMs;
+  const bars = await ctx.stores.bars.range(symbol, from, to);
+  const candles = candlesFromBars(bars, windowMs).map((c) => ({
+    t: c.windowStart,
+    o: c.open,
+    h: c.high,
+    l: c.low,
+    c: c.close,
+    v: c.totalVolume,
+    closed: c.windowEnd <= now,
+  }));
+  return json({ symbol, interval, candles, generatedAt: now });
 }
 
 async function handleControlPut(ctx: Ctx): Promise<Response> {
@@ -646,9 +742,67 @@ async function handleControlPut(ctx: Ctx): Promise<Response> {
   if (!parsed.ok) return parsed.resp;
   const v = validateControl((parsed.body as { control?: unknown } | null)?.control);
   if (!v.ok) return json({ error: "Controle inválido.", errors: v.errors }, 400);
+  const prev = (await ctx.stores.control.get()).control;
+  // Nada liga sozinho: depois de PARAR TUDO o robô volta PAUSADO e só opera quando o usuário usar "Liberar".
+  if (prev.stopAll && !v.control.stopAll && v.control.halt === "none") {
+    return json({ error: "Depois de PARAR TUDO o robô volta PAUSADO. Use Religar tudo e, quando quiser que ele opere, Liberar." }, 400);
+  }
+  // O modo (Paper/Testnet/Real) só muda com tudo parado: nenhum robô troca de modo sozinho com posições em andamento.
+  // Padrão (sem escolha) = Paper.
+  if ((v.control.mode ?? "paper") !== (prev.mode ?? "paper") && !v.control.stopAll && !prev.stopAll) {
+    return json({ error: "Para trocar de modo use PARAR TUDO primeiro, escolha o modo e depois Religar tudo." }, 400);
+  }
+  // Real: nunca entra operando (troca de modo ou religar depois de PARAR TUDO).
+  if (v.control.mode === "live" && v.control.halt === "none" && (prev.mode !== "live" || prev.stopAll)) {
+    return json({ error: "No modo REAL o robô precisa entrar PAUSADO. Confira tudo e depois use Liberar." }, 400);
+  }
   const now = Date.now();
   await ctx.stores.control.put(v.control, now);
   return json({ control: v.control, updatedAt: now });
+}
+
+async function handleStatusIngest(ctx: Ctx): Promise<Response> {
+  const parsed = await readJson(ctx.request);
+  if (!parsed.ok) return parsed.resp;
+  const v = validateStatus((parsed.body as { status?: unknown } | null)?.status);
+  if (!v.ok) return json({ error: v.error }, 400);
+  await ctx.stores.status.put(v.status, Date.now());
+  return json({ ok: true });
+}
+
+async function handlePaperGet(ctx: Ctx): Promise<Response> {
+  const row = await ctx.stores.paper.get();
+  return json({ account: row?.account ?? null, updatedAt: row?.updatedAt ?? null });
+}
+
+/** O connector grava a conta demo. Escrita de um robô que não viu o último "zerar" é recusada (409). */
+async function handlePaperPut(ctx: Ctx): Promise<Response> {
+  const parsed = await readJson(ctx.request);
+  if (!parsed.ok) return parsed.resp;
+  const v = validatePaperAccount((parsed.body as { account?: unknown } | null)?.account);
+  if (!v.ok) return json({ error: v.error }, 400);
+  const cur = await ctx.stores.paper.get();
+  if (cur && (cur.account.resetAt ?? null) !== (v.account.resetAt ?? null)) {
+    return json({ error: "A conta demo foi zerada depois da sua última leitura. Releia antes de gravar.", account: cur.account }, 409);
+  }
+  await ctx.stores.paper.put(v.account, Date.now());
+  return json({ ok: true });
+}
+
+/** Zerar a conta demo: só com o ADMIN_TOKEN e só com PARAR TUDO ativo (nada operando). */
+async function handlePaperReset(ctx: Ctx): Promise<Response> {
+  if (!adminEnabled(ctx.env)) return json({ error: "Configure um ADMIN_TOKEN (diferente do INGEST_TOKEN) no Worker." }, 503);
+  if (!isAdmin(ctx.request, ctx.env)) return json({ error: "Senha de administrador incorreta." }, 401);
+  const parsed = await readJson(ctx.request);
+  if (!parsed.ok) return parsed.resp;
+  const start = (parsed.body as { startBalance?: unknown } | null)?.startBalance;
+  if (typeof start !== "number" || !Number.isFinite(start) || start < 1 || start > 1e9) return json({ error: "Informe o saldo inicial (de 1 a 1.000.000.000)." }, 400);
+  const { control } = await ctx.stores.control.get();
+  if (!control.stopAll) return json({ error: "Para zerar a conta demo use PARAR TUDO primeiro (nada pode estar operando)." }, 409);
+  const now = Date.now();
+  const account = freshPaperAccount(Math.round(start * 100) / 100, now, now);
+  await ctx.stores.paper.put(account, now);
+  return json({ account, updatedAt: now });
 }
 
 async function handlePresence(ctx: Ctx): Promise<Response> {
@@ -717,6 +871,15 @@ const ROUTES: Route[] = [
       PUT: { access: "public", handler: (c) => handleControlPut(c) }, // a própria rota exige ADMIN_TOKEN
     },
   },
+  { pattern: /^\/api\/ingest\/paper-account$/, methods: { GET: { access: "ingest", handler: (c) => handlePaperGet(c) }, POST: { access: "ingest", handler: (c) => handlePaperPut(c) } } },
+  { pattern: /^\/api\/bot\/paper-account$/, methods: { GET: { access: "read", handler: (c) => handlePaperGet(c) } } },
+  { pattern: /^\/api\/bot\/paper-account\/reset$/, methods: { POST: { access: "public", handler: (c) => handlePaperReset(c) } } },
+  { pattern: /^\/api\/bot\/paper-order$/, methods: { POST: { access: "public", handler: (c) => handleOrderPost(c) } } },
+  { pattern: /^\/api\/bot\/paper-orders$/, methods: { GET: { access: "read", handler: (c) => handleOrdersList(c) } } },
+  { pattern: /^\/api\/ingest\/paper-orders\/result$/, methods: { POST: { access: "ingest", handler: (c) => handleOrderResult(c) } } },
+  { pattern: /^\/api\/binance\/([A-Za-z0-9]+)\/klines$/, symbolGroup: 1, methods: { GET: { access: "read", handler: (c, m) => handleBinanceKlines(c, m[1].toUpperCase()) } } },
+  { pattern: /^\/api\/market\/([A-Za-z0-9]+)\/candles$/, symbolGroup: 1, methods: { GET: { access: "read", handler: (c, m) => handleCandles(c, m[1].toUpperCase()) } } },
+  { pattern: /^\/api\/ingest\/bot-status$/, methods: { POST: { access: "ingest", handler: (c) => handleStatusIngest(c) } } },
   { pattern: /^\/api\/bot\/presence$/, methods: { POST: { access: "read", handler: (c) => handlePresence(c) } } },
   { pattern: /^\/api\/push\/config$/, methods: { GET: { access: "read", handler: (c) => handlePushConfig(c) } } },
   { pattern: /^\/api\/push\/subscribe$/, methods: { POST: { access: "public", handler: (c) => handlePushSubscribe(c, false) } } },

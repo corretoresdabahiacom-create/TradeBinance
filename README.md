@@ -27,8 +27,23 @@ Binance ──(negócios ao vivo)──▶ connector (Railway, Europa)
 ## Controle de emergência e app instalado
 
 O robô roda na nuvem (Railway): o computador não precisa ficar ligado. No painel há **Pausar**, **EMERGÊNCIA**,
-**Desconectar conta** e **Liberar** (pedem o `ADMIN_TOKEN`), o cartão **Enquanto você esteve fora** e o botão
+**Desconectar conta**, **PARAR TUDO** e **Liberar** (pedem o `ADMIN_TOKEN`), o cartão **Enquanto você esteve fora** e o botão
 **Instalar app** (ícone na área de trabalho e no celular).
+
+- **PARAR TUDO**: todos os robôs fecham as posições que abriram, largam a conta, param de ler candles e de enviar dados;
+  consultam o painel por 1 minuto e depois **param de perguntar** (religar: Religar tudo + reiniciar o serviço no Railway, ou
+  `STOP_WAKE_MINUTES`). **Religar tudo** nunca começa a operar: o robô volta **pausado** até você usar **Liberar**.
+- **Modo Paper / Testnet / Real** escolhido manualmente, e só com PARAR TUDO ativo (PARAR TUDO → escolher modo → Religar tudo →
+  Liberar). O robô nunca troca de modo sozinho; o padrão é **Paper** (`TRADING_MODE` não escolhe mais o modo). Testnet e Real só
+  ligam se o connector tiver as chaves (`BINANCE_TESTNET_API_KEY/SECRET`; `BINANCE_API_KEY/SECRET` + `LIVE_TRADING_CONFIRM`).
+- **Paper = conta demo**: saldo virtual persistente (no Worker), entradas/saídas pelo livro de ofertas real, taxa 0,05%/lado,
+  margem isolada com liquidação aproximada, funding real a cada 8 h, posições restauradas após reinício. Limites: sem fila de
+  ordens/latência real, funding com preço do candle. “Zerar conta demo” só com PARAR TUDO.
+- **Gráfico de velas** (15 min / 1 h) SEMPRE com dados oficiais da Binance Futures: WebSocket em tempo real; sem WebSocket, REST da
+  Binance a cada 3 s; navegador sem acesso à Binance, ponte do Worker (`/api/binance/:symbol/klines`, só repassa a Binance). Nunca outra fonte com entradas/saídas do robô, posição aberta (entrada, stop,
+  alvo) e a faixa “onde entrar” quando há sinal recente. **Entrada manual** na conta demo (Paper): compra/venda, valor em USDT e tempo
+  15 min ou 1 h; stop 1,5× ATR, alvo 2× o risco; pedido vale 2 min. **Modo claro** no botão do topo (padrão escuro).
+- A linha **Trabalhando agora** mostra cada robô (modo, símbolo, intervalos, estado, posições, “visto há…”).
 
 ## Avisos
 
@@ -39,7 +54,7 @@ Configuração em `Ajuda → Avisos: Telegram, WhatsApp e notificação no celul
 - Nenhum dado simulado em produção. Sem dado real → o painel mostra `Sem dados`.
 - Nenhuma posição sem stop: o robô vigia qualquer estado incerto até ter certeza.
 - Taxa de acerto sempre com a amostra (n), a taxa ajustada e o mínimo provável.
-- Modo, risco, alavancagem e chaves só nas variáveis do connector — o painel não mexe nisso.
+- Risco, alavancagem e chaves só nas variáveis do connector. O painel escolhe o modo (Paper/Testnet/Real), mas nunca concede acesso a dinheiro: sem chave e sem `LIVE_TRADING_CONFIRM` no connector, o Real não liga.
 
 ## Passo a passo
 Está completo dentro do aplicativo (botão **Ajuda → Instalação**) e resumido aqui:

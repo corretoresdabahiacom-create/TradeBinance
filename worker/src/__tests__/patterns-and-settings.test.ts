@@ -225,10 +225,55 @@ describe("rotas de padrões e configurações", () => {
 
     it("desconectar implica emergência e valores inválidos são recusados", async () => {
       const r = (await (await put({ halt: "none", disconnect: true }, "admin-secreto", "10.2.0.3")).json()) as { control: { halt: string; disconnect: boolean } };
-      expect(r.control).toEqual({ halt: "emergency", disconnect: true });
+      expect(r.control).toEqual({ halt: "emergency", disconnect: true, stopAll: false, mode: null });
       expect((await put({ halt: "talvez", disconnect: false }, "admin-secreto", "10.2.0.4")).status).toBe(400);
       expect((await put({ halt: "none" }, "admin-secreto", "10.2.0.5")).status).toBe(400);
       await put({ halt: "none", disconnect: false }, "admin-secreto", "10.2.0.6"); // deixa liberado
+    });
+
+    it("PARAR TUDO implica desconectar e emergência; formato antigo (sem stopAll/mode) continua valendo", async () => {
+      const r = (await (await put({ halt: "none", disconnect: false, stopAll: true, mode: null }, "admin-secreto", "10.2.0.7")).json()) as { control: unknown };
+      expect(r.control).toEqual({ halt: "emergency", disconnect: true, stopAll: true, mode: null });
+      const old = (await (await put({ halt: "pause", disconnect: false }, "admin-secreto", "10.2.0.8")).json()) as { control: unknown };
+      expect(old.control).toEqual({ halt: "pause", disconnect: false, stopAll: false, mode: null });
+      expect((await put({ halt: "none", disconnect: false, stopAll: "sim" }, "admin-secreto", "10.2.0.9")).status).toBe(400);
+      expect((await put({ halt: "none", disconnect: false, mode: "producao" }, "admin-secreto", "10.2.0.10")).status).toBe(400);
+    });
+
+    it("nada liga sozinho: depois de PARAR TUDO volta pausado e o modo só muda com tudo parado", async () => {
+      const ctl = (over: Record<string, unknown>) => ({ halt: "none", disconnect: false, stopAll: false, mode: null, ...over });
+      // 1) com o robô rodando, trocar o modo é recusado
+      const run = await put(ctl({ mode: "testnet" }), "admin-secreto", "10.2.1.1");
+      expect(run.status).toBe(400);
+      expect(((await run.json()) as { error: string }).error).toContain("PARAR TUDO");
+      // 2) PARAR TUDO, escolher o modo parado, religar
+      expect((await put(ctl({ halt: "emergency", disconnect: true, stopAll: true }), "admin-secreto", "10.2.1.2")).status).toBe(200);
+      expect((await put(ctl({ halt: "emergency", disconnect: true, stopAll: true, mode: "testnet" }), "admin-secreto", "10.2.1.3")).status).toBe(200);
+      // religar liberado (halt none) é recusado: tem que voltar pausado
+      const open = await put(ctl({ mode: "testnet" }), "admin-secreto", "10.2.1.4");
+      expect(open.status).toBe(400);
+      expect(((await open.json()) as { error: string }).error).toContain("PAUSADO");
+      expect((await put(ctl({ halt: "pause", mode: "testnet" }), "admin-secreto", "10.2.1.5")).status).toBe(200);
+      // 3) só então o usuário libera (modo não mudou)
+      expect((await put(ctl({ mode: "testnet" }), "admin-secreto", "10.2.1.6")).status).toBe(200);
+      const read = (await (await worker.fetch(req("/api/bot/control", {}, "10.2.1.7"), env)).json()) as { control: { mode: string; halt: string } };
+      expect(read.control).toMatchObject({ mode: "testnet", halt: "none" });
+      // 4) sem escolha de modo o padrão é Paper: null e "paper" são o mesmo modo
+      expect((await put(ctl({ mode: "paper" }), "admin-secreto", "10.2.1.8")).status).toBe(400); // testnet → paper com robô rodando
+      await put(ctl({ halt: "emergency", disconnect: true, stopAll: true, mode: "paper" }), "admin-secreto", "10.2.1.9");
+      await put(ctl({ halt: "pause", mode: "paper" }), "admin-secreto", "10.2.1.10");
+      expect((await put(ctl({ mode: null }), "admin-secreto", "10.2.1.11")).status).toBe(200); // paper ≡ padrão
+    });
+
+    it("REAL só entra pausado, mesmo depois de PARAR TUDO", async () => {
+      const ctl = (over: Record<string, unknown>) => ({ halt: "none", disconnect: false, stopAll: false, mode: "paper", ...over });
+      await put(ctl({ halt: "emergency", disconnect: true, stopAll: true, mode: "live" }), "admin-secreto", "10.2.2.1");
+      expect((await put(ctl({ mode: "live" }), "admin-secreto", "10.2.2.2")).status).toBe(400);
+      expect((await put(ctl({ halt: "pause", mode: "live" }), "admin-secreto", "10.2.2.3")).status).toBe(200);
+      expect((await put(ctl({ mode: "live" }), "admin-secreto", "10.2.2.4")).status).toBe(200); // Liberar
+      await put(ctl({ halt: "emergency", disconnect: true, stopAll: true, mode: "paper" }), "admin-secreto", "10.2.2.5");
+      await put(ctl({ halt: "pause", mode: "paper" }), "admin-secreto", "10.2.2.6");
+      await put(ctl({ mode: null }), "admin-secreto", "10.2.2.7"); // deixa liberado em papel
     });
   });
 });

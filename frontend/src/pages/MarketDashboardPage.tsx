@@ -9,7 +9,11 @@ import { SectionBoundary } from "../components/ErrorBoundary";
 import { useBotEvents } from "../hooks/useBotEvents";
 import { useBotControl } from "../hooks/useBotControl";
 import { EmergencyBar } from "../components/EmergencyBar";
+import { CandleChart } from "../components/CandleChart";
+import { ManualEntryForm } from "../components/ManualEntryForm";
+import { DemoAccountCard } from "../components/DemoAccountCard";
 import { AwaySummary } from "../components/AwaySummary";
+import { ThemeToggle } from "../components/ThemeToggle";
 import { InstallButton } from "../components/InstallButton";
 import { AlertsPanel } from "../components/AlertsPanel";
 import { usePresence } from "../hooks/usePresence";
@@ -87,6 +91,7 @@ export function MarketDashboardPage({ symbol = "BTCUSDT" }: MarketDashboardPageP
             </span>
           </div>
           <div style={{ display: "flex", gap: 8, alignItems: "flex-start" }}>
+            <ThemeToggle />
             <InstallButton />
             <HelpButton />
           </div>
@@ -102,12 +107,27 @@ export function MarketDashboardPage({ symbol = "BTCUSDT" }: MarketDashboardPageP
         <SectionBoundary name="controle do robô">
           <EmergencyBar
             control={botControl.control}
+            bots={botControl.bots}
             updatedAt={botControl.updatedAt}
             editable={botControl.editable}
             loadError={botControl.error}
             events={botEvents ?? []}
             save={botControl.save}
           />
+        </SectionBoundary>
+
+        <SectionBoundary name="gráfico de velas">
+          <CandleChart symbol={symbol} events={botEvents} />
+        </SectionBoundary>
+
+        {(botControl.control?.mode ?? "paper") === "paper" && (
+          <SectionBoundary name="conta demo">
+            <DemoAccountCard control={botControl.control} editable={botControl.editable} />
+          </SectionBoundary>
+        )}
+
+        <SectionBoundary name="entrada manual">
+          <ManualEntryForm symbol={symbol} control={botControl.control} editable={botControl.editable} />
         </SectionBoundary>
 
         <SectionBoundary name="avisos">
@@ -159,6 +179,7 @@ export function MarketDashboardPage({ symbol = "BTCUSDT" }: MarketDashboardPageP
           Trade Binance · dados da Binance Futures (aggTrade) agregados por minuto. Nenhum valor exibido é simulado. Não é recomendação de
           investimento.
           {summary && ` · análise de ${fmtTime(summary.generatedAt)}`}
+          {` · versão ${typeof __BUILD_ID__ === "string" ? __BUILD_ID__ : "local"}`}
         </footer>
       </main>
     </HelpProvider>

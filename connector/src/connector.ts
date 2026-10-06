@@ -12,7 +12,8 @@ import { TradeSequenceTracker } from "./trade-sequence-tracker";
 import { computeBackoffMs } from "./backoff";
 import { logger } from "./logger";
 import type { MarketTrade } from "./types";
-import { loadBotConfig } from "./bot/config";
+import { loadBotConfig, type TradingMode } from "./bot/config";
+import { ControlSource, type ControlState } from "./bot/control";
 import { EventReporter } from "./bot/events";
 import { TradingBot } from "./bot/bot";
 import { Notifier } from "./notify/notifier";
@@ -41,6 +42,9 @@ if (!INGEST_TOKEN) {
 }
 
 let ws: WebSocket | null = null;
+/** false = PARAR TUDO: nenhuma conexão com a Binance e nenhum envio de dados ao Worker. */
+let collectorActive = false;
+let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
 let reconnectAttempt = 0;
 let lastMessageReceivedAt = Date.now();
 /** Conexões seguidas que abriram mas não entregaram NENHUM trade. */
@@ -71,7 +75,7 @@ async function postBars(bars: unknown[]): Promise<void> {
 
 /** Um envio por vez; em partes de 30 barras; falha = as barras voltam a ficar pendentes. */
 async function flush(): Promise<void> {
-  if (flushing) return;
+  if (flushing || !collectorActive) return;
   flushing = true;
   try {
     aggregator.prune();
@@ -210,6 +214,7 @@ function handleMessage(raw: WebSocket.RawData): void {
 }
 
 function connect(): void {
+  if (!collectorActive) return;
   logger.info("Conectando à Binance...", { symbol: SYMBOL });
   const url = buildAggTradeStreamUrl(SYMBOL, WS_BASE);
   tradesOnThisConnection = 0;
@@ -244,10 +249,38 @@ function connect(): void {
 }
 
 function scheduleReconnect(): void {
+  if (!collectorActive) return;
   reconnectAttempt += 1;
   const delay = computeBackoffMs(reconnectAttempt);
   logger.info("Agendando reconexão com backoff", { symbol: SYMBOL, attempt: reconnectAttempt, delayMs: delay });
-  setTimeout(connect, delay);
+  if (reconnectTimer) clearTimeout(reconnectTimer);
+  reconnectTimer = setTimeout(() => {
+    reconnectTimer = null;
+    connect();
+  }, delay);
+}
+
+/**
+ * PARAR TUDO / religar. Parado: fecha o stream da Binance, cancela a reconexão e
+ * não envia mais nada ao Worker. Ao religar, a coleta recomeça do zero — o buraco
+ * do período parado fica sem dados (nunca é preenchido com dado inventado).
+ */
+function setCollectorActive(on: boolean): void {
+  if (on === collectorActive) return;
+  collectorActive = on;
+  if (!on) {
+    logger.warn("PARAR TUDO: coleta de mercado parada (stream fechado, nenhum envio ao Worker).", { symbol: SYMBOL });
+    if (reconnectTimer) clearTimeout(reconnectTimer);
+    reconnectTimer = null;
+    const stale = ws;
+    ws = null; // antes de fechar: o "close" do socket antigo é ignorado e não agenda reconexão
+    stale?.terminate();
+    return;
+  }
+  logger.info("Coleta de mercado religada.", { symbol: SYMBOL });
+  tracker.reset();
+  reconnectAttempt = 0;
+  connect();
 }
 
 function noteSilentConnection(): void {
@@ -275,11 +308,185 @@ setInterval(() => {
 }, HEALTH_CHECK_INTERVAL_MS);
 
 setInterval(() => {
+  if (!collectorActive) return;
   flush().catch((err) => logger.error("Erro inesperado no flush periódico", { error: String(err) }));
 }, FLUSH_INTERVAL_MS);
 
+const BOT_ON = ["1", "true", "sim", "yes", "on"].includes((process.env.BOT_ENABLED ?? "").trim().toLowerCase());
+const STATUS_EVERY_MS = 30_000;
+const RECONCILE_EVERY_MS = 5_000;
+const STANDALONE_POLL_MS = 10_000;
+/** Depois de PARAR TUDO: por quanto tempo ainda pergunta ao painel (padrão 60 s) e, opcionalmente, de quanto em quanto espia depois (0 = nunca). */
+const STOP_POLL_WINDOW_MS = Math.max(0, Number(process.env.STOP_POLL_WINDOW_SECONDS ?? "60")) * 1000 || 60_000;
+const STOP_WAKE_MS = Math.max(0, Number(process.env.STOP_WAKE_MINUTES ?? "0") || 0) * 60_000;
+
 let bot: TradingBot | null = null;
 let botEvents: EventReporter | null = null;
+let notifier: Notifier | null = null;
+let botMode: TradingMode | null = null;
+/** Leitura do controle quando NÃO há robô rodando (BOT_ENABLED=false ou durante a troca de modo). */
+const standalone = new ControlSource(WORKER_URL, fetch, INGEST_TOKEN);
+let standaloneAt = 0;
+let lastModeProblem = "";
+/** Quando o PARAR TUDO foi visto pela primeira vez sem robô rodando (para a janela de 1 min do coletor). */
+let standaloneStopSince: number | null = null;
+let standaloneWakeAt = 0;
+let lastStatusState = "";
+
+/** Mesma frase na partida e na troca: o aviso aparece uma vez só no painel. */
+function modeProblemText(want: TradingMode, err: Error, running: TradingMode | null): string {
+  return `Modo ${want.toUpperCase()} NÃO foi ligado: ${err.message} O robô continua em ${String(running ?? "nenhum").toUpperCase()}.`;
+}
+
+function currentControl(): ControlState {
+  return bot ? bot.controlState : standalone.get();
+}
+
+/** Modo escolhido no aplicativo. Sem escolha = PAPER (conta demo): o TRADING_MODE do Railway não liga dinheiro sozinho. */
+function wantedMode(c: ControlState): TradingMode {
+  return c.mode ?? "paper";
+}
+
+function startBot(mode: TradingMode): void {
+  const cfg = loadBotConfig(process.env, mode); // lança se faltar chave/confirmação: nada é ligado pela metade
+  botEvents = new EventReporter(cfg.mode, WORKER_URL, INGEST_TOKEN);
+  botEvents.start();
+  try {
+    notifier = new Notifier(loadNotifyConfig(), cfg.mode, { workerUrl: WORKER_URL, token: INGEST_TOKEN });
+    if (notifier.channels.length > 0) {
+      botEvents.onEvent = (e) => notifier?.handle(e);
+      notifier.start();
+      logger.info(`Avisos ligados: ${notifier.channels.join(", ")}`);
+    } else {
+      logger.info("Avisos desligados (nenhum canal configurado).");
+    }
+  } catch (err) {
+    botEvents.emit(cfg.symbols[0], "error", "warning", `Avisos NÃO ligados: ${(err as Error).message}`);
+  }
+  const b = new TradingBot(cfg, botEvents, { workerUrl: WORKER_URL, token: INGEST_TOKEN, stopPollWindowMs: STOP_POLL_WINDOW_MS, stopWakeMs: STOP_WAKE_MS });
+  bot = b;
+  botMode = cfg.mode;
+  b.start().catch((err) => {
+    botEvents?.emit(cfg.symbols[0], "bot_config_error", "critical", `Bot não iniciou: ${(err as Error).message}`);
+    void b.stop();
+  });
+}
+
+/** Para o robô atual. Não cancela stops/alvos já colocados na Binance. */
+async function stopBot(): Promise<void> {
+  const b = bot;
+  const ev = botEvents;
+  notifier?.stop();
+  notifier = null;
+  bot = null;
+  botMode = null;
+  await b?.stop();
+  await ev?.flush();
+  ev?.stop();
+  botEvents = null;
+}
+
+async function postStatus(): Promise<void> {
+  if (bot && bot.snapshot().state !== "stopped") void bot.persistDemo().catch(() => undefined);
+  const snap = bot
+    ? bot.snapshot()
+    : {
+        mode: null,
+        state: (currentControl().stopAll ? "stopped" : "collecting") as "stopped" | "collecting",
+        symbols: [SYMBOL],
+        intervals: [] as string[],
+        strategies: [] as string[],
+        openPositions: 0,
+        startedAt: null,
+      };
+  // Parado: um único aviso "parei" (para o painel confirmar) e depois silêncio.
+  if (snap.state === "stopped") {
+    if (lastStatusState === "stopped") return;
+  }
+  lastStatusState = snap.state;
+  try {
+    const resp = await fetch(`${WORKER_URL}/api/ingest/bot-status`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${INGEST_TOKEN}` },
+      body: JSON.stringify({ status: { botId: SYMBOL, ...snap } }),
+      signal: AbortSignal.timeout(10_000),
+    });
+    if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+  } catch (err) {
+    lastStatusState = ""; // tenta de novo no próximo ciclo
+    logger.warn("Não consegui enviar o status do robô ao Worker", { error: (err as Error).message });
+  }
+}
+
+let reconciling = false;
+/**
+ * A cada 5 s: aplica o PARAR TUDO à coleta de mercado e, SÓ com tudo parado, troca o robô de
+ * modo (Paper/Testnet/Real) conforme a escolha do aplicativo. No Real só se o connector tiver
+ * chave e confirmação. Religar tudo e Liberar são sempre ações manuais.
+ */
+async function reconcileRuntime(): Promise<void> {
+  if (reconciling || shuttingDown) return;
+  reconciling = true;
+  try {
+    if (!bot && Date.now() - standaloneAt >= STANDALONE_POLL_MS) {
+      const stoppedNow = standalone.get().stopAll;
+      if (!stoppedNow) standaloneStopSince = null;
+      else if (standaloneStopSince === null) standaloneStopSince = Date.now();
+      // Parado há mais que a janela: para de perguntar ao painel (só reiniciando o serviço, ou STOP_WAKE_MINUTES).
+      const dormant = stoppedNow && standaloneStopSince !== null && Date.now() - standaloneStopSince > STOP_POLL_WINDOW_MS;
+      const wake = dormant && STOP_WAKE_MS > 0 && Date.now() - standaloneWakeAt >= STOP_WAKE_MS;
+      if (!dormant || wake) {
+        standaloneAt = Date.now();
+        if (wake) standaloneWakeAt = Date.now();
+        await standalone.refresh();
+      }
+    }
+    const c = currentControl();
+    setCollectorActive(!c.stopAll);
+    // Parado, os avisos periódicos (presença/ausência) também calam; os avisos de eventos continuam.
+    if (notifier) {
+      if (c.stopAll) notifier.stop();
+      else notifier.start();
+    }
+    // Mudou o estado (liberado, pausado, parado...)? Avisa o painel na hora, sem esperar os 30 s.
+    const nowState = bot ? bot.snapshot().state : c.stopAll ? "stopped" : "collecting";
+    if (nowState !== lastStatusState) void postStatus();
+    if (!BOT_ON) return;
+
+    const want = wantedMode(c);
+    if (bot && want === botMode) {
+      lastModeProblem = "";
+      return;
+    }
+    // O robô NUNCA troca de modo sozinho com o mercado rodando: só com PARAR TUDO ativo
+    // (posições do robô já fechadas, conta largada). Depois, Religar tudo e Liberar são manuais.
+    if (bot && !c.stopAll) return;
+    try {
+      loadBotConfig(process.env, want); // valida antes de largar o robô atual
+    } catch (err) {
+      const msg = modeProblemText(want, err as Error, botMode);
+      if (msg !== lastModeProblem) {
+        lastModeProblem = msg;
+        if (botEvents) botEvents.emit(SYMBOL, "error", "warning", msg);
+        else logger.error(msg);
+      }
+      if (!bot) {
+        // Sem robô nenhum: sobe em PAPEL (seguro) para o painel poder mostrar o problema.
+        startBot("paper");
+      }
+      return;
+    }
+    lastModeProblem = "";
+    const from = botMode;
+    await stopBot();
+    startBot(want);
+    logger.info(`Robô trocado de ${from ?? "nenhum"} para ${want}.`);
+  } catch (err) {
+    logger.error("Falha ao reconciliar o estado do aplicativo", { error: (err as Error).message });
+  } finally {
+    reconciling = false;
+  }
+}
 
 let shuttingDown = false;
 async function shutdown(signal: string): Promise<void> {
@@ -299,41 +506,49 @@ async function shutdown(signal: string): Promise<void> {
 process.on("SIGINT", () => void shutdown("SIGINT"));
 process.on("SIGTERM", () => void shutdown("SIGTERM"));
 
-logger.info("Connector iniciado", { symbol: SYMBOL, workerUrl: WORKER_URL });
-connect();
-
 /**
- * Bot de sinais/execução — desligado por padrão. Liga com BOT_ENABLED=true.
- * Qualquer erro de configuração impede só o bot de iniciar; a coleta de
- * trades acima continua funcionando normalmente.
+ * Partida: lê o controle do aplicativo ANTES de abrir qualquer conexão (o painel pode
+ * ter mandado parar enquanto o connector estava fora). O padrão é PAPER.
  */
-if (["1", "true", "sim", "yes", "on"].includes((process.env.BOT_ENABLED ?? "").trim().toLowerCase())) {
-  try {
-    const cfg = loadBotConfig();
-    botEvents = new EventReporter(cfg.mode, WORKER_URL, INGEST_TOKEN);
-    botEvents.start();
-    try {
-      const notifier = new Notifier(loadNotifyConfig(), cfg.mode, { workerUrl: WORKER_URL, token: INGEST_TOKEN });
-      if (notifier.channels.length > 0) {
-        botEvents.onEvent = (e) => notifier.handle(e);
-        notifier.start();
-        logger.info(`Avisos ligados: ${notifier.channels.join(", ")}`);
-      } else {
-        logger.info("Avisos desligados (nenhum canal configurado).");
-      }
-    } catch (err) {
-      botEvents.emit(cfg.symbols[0], "error", "warning", `Avisos NÃO ligados: ${(err as Error).message}`);
+async function boot(): Promise<void> {
+  logger.info("Connector iniciado", { symbol: SYMBOL, workerUrl: WORKER_URL });
+  let attempts = 0;
+  for (;;) {
+    const r = await standalone.refresh();
+    standaloneAt = Date.now();
+    if (!r.errors?.length) break;
+    attempts++;
+    if (attempts >= 3) {
+      // Sem ler o controle, o padrão é PAPER (conta demo): nunca sobe com dinheiro às cegas.
+      logger.warn("Worker fora do ar na partida — seguindo em PAPER (conta demo) até conseguir ler o controle.", { errors: r.errors });
+      break;
     }
-    bot = new TradingBot(cfg, botEvents, { workerUrl: WORKER_URL, token: INGEST_TOKEN });
-    bot.start().catch((err) => {
-      botEvents?.emit(cfg.symbols[0], "bot_config_error", "critical", `Bot não iniciou: ${(err as Error).message}`);
-      void bot?.stop();
-    });
-  } catch (err) {
-    logger.error("Configuração do bot inválida — bot NÃO iniciado (coleta de trades segue normal)", {
-      error: (err as Error).message,
-    });
+    await new Promise((res) => setTimeout(res, 5_000));
   }
-} else {
-  logger.info("Bot desligado (BOT_ENABLED não é true) — apenas coleta de trades.");
+  const c = standalone.get();
+  setCollectorActive(!c.stopAll);
+  if (c.stopAll) logger.warn("PARAR TUDO está ativo no aplicativo: o connector sobe parado (nenhuma leitura de mercado).");
+
+  if (BOT_ON) {
+    // Qualquer erro de configuração impede só o bot de iniciar; a coleta de trades continua normal.
+    try {
+      startBot(wantedMode(c));
+    } catch (err) {
+      logger.error("Configuração do bot inválida — subindo em PAPEL (coleta de trades segue normal)", { error: (err as Error).message });
+      try {
+        startBot("paper");
+        lastModeProblem = modeProblemText(wantedMode(c), err as Error, "paper");
+        botEvents?.emit(SYMBOL, "error", "warning", lastModeProblem);
+      } catch (err2) {
+        logger.error("Nem o modo PAPEL pôde subir — bot NÃO iniciado", { error: (err2 as Error).message });
+      }
+    }
+  } else {
+    logger.info("Bot desligado (BOT_ENABLED não é true) — apenas coleta de trades.");
+  }
+  setInterval(() => void reconcileRuntime(), RECONCILE_EVERY_MS);
+  setInterval(() => void postStatus(), STATUS_EVERY_MS);
+  void postStatus();
 }
+
+void boot();

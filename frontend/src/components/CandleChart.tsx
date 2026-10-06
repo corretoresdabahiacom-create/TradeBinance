@@ -1,0 +1,237 @@
+import { useMemo, useState } from "react";
+import { useLiveCandles, type LiveSource } from "../hooks/useLiveCandles";
+import type { BotEvent } from "../hooks/useBotEvents";
+import { buildOverlays, INTERVAL_MS, type ChartCandle } from "../lib/chart-overlays";
+import { fmtNum } from "../lib/format";
+
+const W = 900;
+const H = 380;
+const PAD = { l: 8, r: 100, t: 10, b: 22 };
+const VOL_H = 56;
+
+const SOURCE_TEXT: Record<LiveSource, string> = {
+  ws: "AO VIVO · Binance",
+  poll: "Binance · atualiza a cada 3 s",
+  loading: "conectando à Binance…",
+  error: "Binance sem resposta",
+};
+
+const hhmm = (t: number) => new Date(t).toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" });
+const price = (v: number) => fmtNum(v, v >= 1000 ? 1 : 4, 0);
+
+/**
+ * Gráfico de velas REAIS (montadas das barras de 1 minuto) com as entradas e saídas do robô, a posição aberta (entrada,
+ * stop e alvo) e — quando existe um sinal recente — a faixa "onde entrar". Nenhuma vela ou marcador é inventado.
+ */
+export function CandleChart({ symbol, events }: { symbol: string; events: BotEvent[] | null }) {
+  const [interval, setInterval_] = useState<"15m" | "1h">("15m");
+  const [hover, setHover] = useState<number | null>(null);
+  const { candles, error, updatedAt, source, restPath } = useLiveCandles(symbol, interval);
+  const ov = useMemo(() => (candles ? buildOverlays(events ?? [], symbol, interval, candles, Date.now()) : null), [events, symbol, interval, candles]);
+
+  const geo = useMemo(() => {
+    if (!candles || candles.length === 0) return null;
+    let lo = Math.min(...candles.map((c) => c.l));
+    let hi = Math.max(...candles.map((c) => c.h));
+    const span = hi - lo || hi * 0.01;
+    // A faixa de stop/alvo entra na escala só se estiver perto das velas (não achata o gráfico por um alvo distante).
+    if (ov?.zone) for (const p of [ov.zone.entry, ov.zone.stop, ov.zone.target]) if (p > lo - span * 1.5 && p < hi + span * 1.5) {
+      lo = Math.min(lo, p);
+      hi = Math.max(hi, p);
+    }
+    const pad = (hi - lo) * 0.06;
+    lo -= pad;
+    hi += pad;
+    const ms = INTERVAL_MS[interval];
+    const t0 = candles[0].t;
+    const slots = Math.round((candles[candles.length - 1].t - t0) / ms) + 1; // velas sem dado deixam buraco (não são inventadas)
+    const plotW = W - PAD.l - PAD.r;
+    const plotH = H - PAD.t - PAD.b - VOL_H;
+    const step = plotW / Math.max(slots, 1);
+    const maxV = Math.max(...candles.map((c) => c.v), 1e-9);
+    return {
+      lo,
+      hi,
+      step,
+      x: (t: number) => PAD.l + ((t - t0) / ms) * step + step / 2,
+      xTime: (t: number) => PAD.l + ((t - t0) / ms) * step,
+      y: (p: number) => PAD.t + ((hi - p) / (hi - lo)) * plotH,
+      plotH,
+      vy: (v: number) => H - PAD.b - (v / maxV) * VOL_H,
+      t0,
+      ms,
+    };
+  }, [candles, ov, interval]);
+
+  const head = (
+    <div style={{ display: "flex", justifyContent: "space-between", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
+      <strong style={{ fontSize: 13, display: "inline-flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
+        Gráfico {symbol} · velas de {interval === "15m" ? "15 minutos" : "1 hora"}
+        <span
+          className="badge"
+          title={`Velas oficiais da Binance Futures (fapi.binance.com${restPath === "worker" ? ", histórico pela ponte do Worker" : ""}).`}
+          style={{ color: source === "ws" ? "var(--bullish)" : source === "error" ? "var(--bearish)" : "var(--text-muted)", border: "1px solid currentColor", borderRadius: 999, padding: "1px 8px" }}
+        >
+          {source === "ws" ? "● " : ""}
+          {SOURCE_TEXT[source]}
+        </span>
+      </strong>
+      <div role="group" aria-label="Tempo gráfico" style={{ display: "flex", gap: 6 }}>
+        {(["15m", "1h"] as const).map((i) => (
+          <button key={i} type="button" className="chip-toggle" aria-pressed={interval === i} onClick={() => setInterval_(i)}>
+            {i}
+          </button>
+        ))}
+      </div>
+    </div>
+  );
+
+  if (error && !candles) {
+    return (
+      <section className="card" aria-label="Gráfico de velas" style={{ padding: 12, display: "flex", flexDirection: "column", gap: 8 }}>
+        {head}
+        <div className="no-data" style={{ padding: 12, borderRadius: "var(--radius)", fontSize: 12 }}>
+          A Binance não respondeu ({error}) — nem direto do navegador nem pela ponte do Worker. O gráfico mostra só dados reais da Binance, então
+          fica vazio até ela responder; nova tentativa automática a cada 15 s.
+        </div>
+      </section>
+    );
+  }
+  if (!candles || !geo) {
+    return (
+      <section className="card" aria-label="Gráfico de velas" style={{ padding: 12, display: "flex", flexDirection: "column", gap: 8 }}>
+        {head}
+        <div className="no-data" style={{ padding: 12, borderRadius: "var(--radius)", fontSize: 12 }}>
+          Carregando velas da Binance…
+        </div>
+      </section>
+    );
+  }
+
+  const last = candles[candles.length - 1];
+  const up = (c: ChartCandle) => c.c >= c.o;
+  const hv = hover !== null ? candles[hover] : null;
+  const ticks = Array.from({ length: 5 }, (_, i) => geo.lo + ((geo.hi - geo.lo) * i) / 4);
+  const z = ov?.zone ?? null;
+  const zoneColor = z ? (z.direction === "LONG" ? "var(--bullish)" : "var(--bearish)") : "";
+  // Linhas de referência (entrada/stop/alvo/preço atual). Os rótulos à direita se afastam 11 px entre si para não se sobreporem.
+  const refs: Array<{ p: number; color: string; text: string; dash?: string }> = [];
+  if (z) {
+    refs.push({ p: z.entry, color: "var(--text)", text: z.kind === "signal" ? "ENTRAR" : "entrada", dash: "4 3" });
+    refs.push({ p: z.stop, color: "var(--bearish)", text: "stop", dash: "2 3" });
+    refs.push({ p: z.target, color: "var(--bullish)", text: "alvo", dash: "2 3" });
+  }
+  refs.push({ p: last.c, color: "var(--accent)", text: "agora" });
+  const labelY = new Map<string, number>();
+  let prevY = -Infinity;
+  for (const r of [...refs].sort((a, b) => geo.y(a.p) - geo.y(b.p))) {
+    const y = Math.max(geo.y(r.p), prevY + 11);
+    labelY.set(r.text, y);
+    prevY = y;
+  }
+  const refLines = refs.map((r) => (
+    <g key={r.text}>
+      <line x1={PAD.l} x2={W - PAD.r} y1={geo.y(r.p)} y2={geo.y(r.p)} style={{ stroke: r.color }} strokeWidth={1} strokeDasharray={r.dash} />
+      <text x={W - PAD.r + 4} y={(labelY.get(r.text) ?? geo.y(r.p)) + 3} fontSize={10} style={{ fill: r.color }}>
+        {r.text} {price(r.p)}
+      </text>
+    </g>
+  ));
+
+  return (
+    <section className="card" aria-label="Gráfico de velas" style={{ padding: 12, display: "flex", flexDirection: "column", gap: 8 }}>
+      {head}
+      <div style={{ fontSize: 12, minHeight: 18, color: "var(--text-muted)" }} aria-live="off">
+        {hv ? (
+          <>
+            {hhmm(hv.t)} · abertura {price(hv.o)} · máxima {price(hv.h)} · mínima {price(hv.l)} · fechamento {price(hv.c)} · volume {fmtNum(hv.v, 1, 0)}
+            {!hv.closed && " · vela em formação"}
+          </>
+        ) : (
+          <>
+            Último preço <strong style={{ color: "var(--text)" }}>{price(last.c)}</strong>
+            {updatedAt && ` · atualizado às ${new Date(updatedAt).toLocaleTimeString("pt-BR")}`}
+            {error && " · (falha ao atualizar; mostrando o último dado bom)"}
+          </>
+        )}
+      </div>
+      <svg viewBox={`0 0 ${W} ${H}`} role="img" aria-label={`Gráfico de velas de ${symbol}`} style={{ width: "100%", height: "auto", display: "block" }} onMouseLeave={() => setHover(null)}>
+        {ticks.map((p) => (
+          <g key={p}>
+            <line x1={PAD.l} x2={W - PAD.r} y1={geo.y(p)} y2={geo.y(p)} style={{ stroke: "var(--border)" }} strokeWidth={1} />
+            {!refs.some((r) => Math.abs(geo.y(r.p) - geo.y(p)) < 12) && (
+              <text x={W - PAD.r + 4} y={geo.y(p) + 3} fontSize={10} style={{ fill: "var(--text-muted)" }}>
+                {price(p)}
+              </text>
+            )}
+          </g>
+        ))}
+        {z && (
+          <rect
+            x={geo.xTime(Math.max(z.t, geo.t0))}
+            y={Math.min(geo.y(z.stop), geo.y(z.target))}
+            width={Math.max(0, W - PAD.r - geo.xTime(Math.max(z.t, geo.t0)))}
+            height={Math.abs(geo.y(z.stop) - geo.y(z.target))}
+            style={{ fill: zoneColor, opacity: 0.1 }}
+          />
+        )}
+        {candles.map((c, i) => {
+          const color = up(c) ? "var(--bullish)" : "var(--bearish)";
+          const cx = geo.x(c.t);
+          const bw = Math.max(1.5, geo.step * 0.64);
+          const top = geo.y(Math.max(c.o, c.c));
+          const bodyH = Math.max(1, Math.abs(geo.y(c.o) - geo.y(c.c)));
+          return (
+            <g key={c.t} onMouseEnter={() => setHover(i)} opacity={c.closed ? 1 : 0.65}>
+              <rect x={cx - geo.step / 2} y={PAD.t} width={geo.step} height={H - PAD.t - PAD.b} fill="transparent" />
+              <line x1={cx} x2={cx} y1={geo.y(c.h)} y2={geo.y(c.l)} style={{ stroke: color }} strokeWidth={1} />
+              <rect x={cx - bw / 2} y={top} width={bw} height={bodyH} style={{ fill: color }} />
+              <rect x={cx - bw / 2} y={geo.vy(c.v)} width={bw} height={H - PAD.b - geo.vy(c.v)} style={{ fill: color, opacity: 0.35 }} />
+            </g>
+          );
+        })}
+        {refLines}
+        {ov?.markers.map((m, i) => {
+          const cx = geo.x(Math.floor((m.t - geo.t0) / geo.ms) * geo.ms + geo.t0);
+          const cy = geo.y(m.price);
+          const long = m.direction === "LONG";
+          const color = m.kind === "entry" ? (long ? "var(--bullish)" : "var(--bearish)") : m.win ? "var(--bullish)" : "var(--bearish)";
+          // Entrada: triângulo (▲ compra, ▼ venda). Saída: losango (cheio = ganhou, vazio = perdeu).
+          const shape =
+            m.kind === "entry"
+              ? long
+                ? `${cx},${cy - 7} ${cx - 6},${cy + 5} ${cx + 6},${cy + 5}`
+                : `${cx},${cy + 7} ${cx - 6},${cy - 5} ${cx + 6},${cy - 5}`
+              : `${cx},${cy - 6} ${cx + 6},${cy} ${cx},${cy + 6} ${cx - 6},${cy}`;
+          return (
+            <polygon key={i} points={shape} style={{ fill: m.kind === "exit" && !m.win ? "var(--surface)" : color, stroke: color }} strokeWidth={1.5}>
+              <title>{`${hhmm(m.t)} · ${m.label}`}</title>
+            </polygon>
+          );
+        })}
+        {candles.filter((_, i) => i % Math.ceil(candles.length / 8) === 0).map((c) => (
+          <text key={c.t} x={geo.x(c.t)} y={H - 6} fontSize={10} textAnchor="middle" style={{ fill: "var(--text-muted)" }}>
+            {hhmm(c.t)}
+          </text>
+        ))}
+      </svg>
+      <div style={{ display: "flex", gap: 14, flexWrap: "wrap", fontSize: 11, color: "var(--text-muted)" }}>
+        <span><b style={{ color: "var(--bullish)" }}>▲</b> entrada comprada</span>
+        <span><b style={{ color: "var(--bearish)" }}>▼</b> entrada vendida</span>
+        <span><b style={{ color: "var(--bullish)" }}>◆</b> saída no lucro · <b style={{ color: "var(--bearish)" }}>◇</b> saída no prejuízo</span>
+        <span>vela esmaecida = ainda em formação</span>
+      </div>
+      <div style={{ fontSize: 12 }}>
+        {z ? (
+          <>
+            <strong style={{ color: zoneColor }}>{z.label}</strong>
+            {z.kind === "signal" ? " — sinal recente do robô: " : " — "}entrada ≈ {price(z.entry)}, stop {price(z.stop)}, alvo {price(z.target)}.
+            {ov?.zoneNote && <div style={{ color: "var(--text-muted)", marginTop: 2 }}>{ov.zoneNote}</div>}
+          </>
+        ) : (
+          <span style={{ color: "var(--text-muted)" }}>Nenhum sinal ativo agora: o robô só marca “onde entrar” quando uma estratégia dispara num candle recém-fechado. Isto não é recomendação.</span>
+        )}
+      </div>
+    </section>
+  );
+}

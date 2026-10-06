@@ -17,6 +17,28 @@
   --font-body: "IBM Plex Sans", system-ui, -apple-system, sans-serif;
 
   --radius: 6px;
+  --code-bg: #06080a;
+  --backdrop: rgba(0, 0, 0, 0.6);
+  --shadow: rgba(0, 0, 0, 0.5);
+}
+
+/* Modo claro. Cores escolhidas para manter contraste (texto ≥ 4,5:1, bordas de campo ≥ 3:1). */
+:root[data-theme="light"] {
+  color-scheme: light;
+  --bg: #f3f5f8;
+  --surface: #ffffff;
+  --surface-raised: #ffffff;
+  --border: #d3d9e1;
+  --text: #1a2028;
+  --text-muted: #566274;
+  --accent: #8a5f0c;
+  --bullish: #11795a;
+  --bearish: #bf3a30;
+  --focus-ring: #8a5f0c;
+  --input-border: #77849a;
+  --code-bg: #eef1f5;
+  --backdrop: rgba(20, 28, 40, 0.45);
+  --shadow: rgba(20, 28, 40, 0.22);
 }
 
 * {
@@ -144,7 +166,7 @@ button {
   overflow: hidden;
 }
 .help-dialog::backdrop {
-  background: rgba(0, 0, 0, 0.6);
+  background: var(--backdrop);
 }
 .help-shell {
   display: flex;
@@ -322,7 +344,7 @@ button {
 }
 .help-cmd pre {
   margin: 0;
-  background: #06080a;
+  background: var(--code-bg);
   border: 1px solid var(--border);
   border-radius: var(--radius);
   padding: 10px 76px 10px 12px;
@@ -457,7 +479,7 @@ button {
   letter-spacing: normal;
   white-space: normal;
   text-align: left;
-  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.5);
+  box-shadow: 0 6px 18px var(--shadow);
 }
 
 /* --- Campos de formulário ------------------------------------------------- */

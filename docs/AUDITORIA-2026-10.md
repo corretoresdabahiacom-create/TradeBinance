@@ -149,3 +149,43 @@ números sem formatação brasileira; erro numa seção apagava o painel inteiro
 - Funding não entra no resultado da memória de padrões (≈0,1R em operações longas).
 - O limite por IP é por instância do Worker; para um limite global, use as
   regras de rate limiting do painel da Cloudflare.
+
+
+## PARAR TUDO, escolha de modo e status dos robôs (2026-10-06)
+
+- **PARAR TUDO** (`stopAll`, implica desconectar e emergência): o robô fecha só as posições que abriu, garante stop nas alheias,
+  larga a conta e não faz mais nenhuma leitura (candles, conta, mercado); o coletor fecha o stream e para de enviar barras.
+  Só continua o GET do controle (~10 s) para saber quando religar; ao religar refaz a memória de padrões com histórico real
+  e o buraco da coleta fica sem dados (nada é inventado). Vale para todo connector ligado ao mesmo Worker.
+- **Modo pelo painel** (`mode`): o connector troca de robô em ~10 s. Salvaguardas: Testnet/Real só ligam com chaves (e
+  `LIVE_TRADING_CONFIRM`) no Railway, senão continuam no modo atual e avisam; a chave da testnet nunca é usada no Real;
+  a troca espera se houver posição aberta fora do Paper; o Worker recusa Real sem entrar PAUSADO (troca de modo ou religar
+  depois de PARAR TUDO); em Real o connector não sobe sem conseguir ler o controle.
+- **Trabalhando agora**: cada connector envia o status a cada ~30 s (`POST /api/ingest/bot-status`, tabela `bot_status`, até 10
+  linhas); parado, envia um único “parei”. O painel marca “sem sinal de vida” após 2 min.
+- Migração: a tabela `bot_control` ganha `stop_all` e `mode` sozinha (testado a partir da tabela antiga).
+
+## Retificação: religar manual, modo manual e conta demo (2026-10-06)
+
+- **Religar tudo** volta sempre **pausado** (o Worker recusa voltar de PARAR TUDO direto para "liberado"); só Liberar opera.
+- **Dormência:** 1 min depois de PARAR TUDO o robô (e o coletor) param de consultar o painel (`STOP_POLL_WINDOW_SECONDS`;
+  `STOP_WAKE_MINUTES` opcional). Religar exige Religar tudo + reiniciar o serviço (ou o wake).
+- **Modo só manual:** o Worker recusa trocar o modo sem PARAR TUDO; o connector só troca de robô com PARAR TUDO ativo. Padrão Paper.
+- **Conta demo (Paper):** `paper_account` no Worker; VWAP do livro real (`/fapi/v1/depth`) + 0,01% de latência, taxa 0,05%/lado,
+  margem isolada, liquidação aproximada (manutenção 0,5%), funding real (8 h UTC), restauração após reinício, reset só parado.
+  Se o saldo guardado não puder ser lido, o robô recusa iniciar (não recomeça do zero). Limites: sem fila/latência real.
+
+## Gráfico, entrada manual e modo claro (2026-10-06)
+
+- `GET /api/market/:symbol/candles` monta velas de 15m/1h das barras de 1 minuto (buracos não são preenchidos).
+- Entrada manual: `POST /api/bot/paper-order` (ADMIN_TOKEN; só Paper, recusa PARAR TUDO/emergência/desconectado) → o robô lê as
+  pendentes junto do controle (`orders`), executa uma única vez na conta demo (stop 1,5×ATR, alvo 2R, mesmas saídas do robô) e responde em
+  `POST /api/ingest/paper-orders/result` (INGEST_TOKEN). Pedido com mais de 2 min expira sem executar. Tabela `manual_orders` (rode o schema.sql).
+- Modo claro: variáveis de cor em `tokens.css`, escolha guardada em `localStorage` (`tb-theme`), padrão escuro.
+
+## Gráfico só com dados oficiais da Binance (2026-10-06)
+
+- O gráfico não usa mais as barras do Worker. Fontes, em ordem: WebSocket público `<symbol>@kline_<tf>` (tempo real); sem WebSocket,
+  REST `/fapi/v1/klines` a cada 3 s; navegador sem acesso à Binance, ponte `GET /api/binance/:symbol/klines` (READ_TOKEN, símbolo em
+  ALLOWED_SYMBOLS, tempos 1m–4h, até 200 velas) que repassa a resposta da Binance sem alterar. Sem resposta por nenhum caminho: gráfico vazio
+  com aviso e nova tentativa a cada 15 s.

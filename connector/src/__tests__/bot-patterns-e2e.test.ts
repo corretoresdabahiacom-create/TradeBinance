@@ -1,3 +1,4 @@
+import { paperRoute } from "./fake-paper-route";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { loadBotConfig } from "../bot/config";
 import { EventReporter, type BotEvent } from "../bot/events";
@@ -77,8 +78,11 @@ function stubMarket(now: number) {
 
 function workerWith(settings: BotSettings) {
   const uploads: number[] = [];
+  const paper = paperRoute();
   const fetchImpl = (async (input: string, init?: RequestInit) => {
     const url = new URL(input);
+    const demo = await paper(url, init);
+    if (demo) return demo;
     if (url.pathname === "/api/bot/settings") return new Response(JSON.stringify({ settings, updatedAt: 1 }));
     if (url.pathname === "/api/ingest/pattern-occurrences") {
       uploads.push((JSON.parse(String(init?.body)) as { occurrences: unknown[] }).occurrences.length);

@@ -85,10 +85,13 @@ O mesmo processo pode rodar o robô (`BOT_ENABLED=true`). Ordem segura:
    → mostra, para cada estratégia, n de operações, acerto, PF e E[R] na
    validação, e quais são elegíveis. Se nenhuma for elegível, o robô
    **não opera** — isso é o comportamento correto, não um defeito.
+   O modo também pode ser trocado **no painel** (barra de controle → Modo); `TRADING_MODE`
+   é só o modo inicial. O Real entra pausado e a troca espera posições abertas fecharem.
 2. **Modo papel** (`TRADING_MODE=paper`): preços reais, nenhuma ordem.
    Deixe rodar alguns dias e acompanhe no painel "Robô e sinais".
 3. **Testnet** (`TRADING_MODE=testnet`): chaves criadas no **Demo Trading**
-   de Futuros da Binance (são diferentes das reais). O endereço padrão é o
+   de Futuros da Binance (são diferentes das reais) em `BINANCE_TESTNET_API_KEY/SECRET`
+   (sem elas vale `BINANCE_API_KEY/SECRET`). O endereço padrão é o
    oficial atual, `https://demo-fapi.binance.com`; chaves antigas do
    testnet.binancefuture.com funcionam com
    `BINANCE_TESTNET_URL=https://testnet.binancefuture.com`.

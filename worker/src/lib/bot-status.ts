@@ -1,0 +1,115 @@
+import { TRADING_MODES, type TradingModeName } from "./bot-control";
+
+/**
+ * Status de cada robô/coletor, enviado pelo connector a cada ~30 s e mostrado
+ * no painel ("quem está trabalhando agora"). Uma linha por botId (um por
+ * símbolo coletado), no máximo 10.
+ */
+export type BotState = "running" | "paused" | "emergency" | "disconnected" | "stopped" | "collecting";
+export const BOT_STATES: BotState[] = ["running", "paused", "emergency", "disconnected", "stopped", "collecting"];
+
+export interface BotStatus {
+  botId: string;
+  /** Modo em que o robô está de fato rodando (null = só coletando, sem robô). */
+  mode: TradingModeName | null;
+  state: BotState;
+  symbols: string[];
+  intervals: string[];
+  strategies: string[];
+  openPositions: number;
+  startedAt: number | null;
+}
+
+export interface BotStatusRow extends BotStatus {
+  seenAt: number;
+}
+
+const MAX_BOTS = 10;
+const MAX_AGE_MS = 7 * 86_400_000;
+
+function strList(v: unknown, maxItems: number, maxLen: number): string[] | null {
+  if (!Array.isArray(v) || v.length > maxItems) return null;
+  if (!v.every((s) => typeof s === "string" && s.length > 0 && s.length <= maxLen && /^[A-Za-z0-9_.-]+$/.test(s))) return null;
+  return v as string[];
+}
+
+export function validateStatus(input: unknown): { ok: true; status: BotStatus } | { ok: false; error: string } {
+  if (typeof input !== "object" || input === null || Array.isArray(input)) return { ok: false, error: "Status precisa ser um objeto." };
+  const o = input as Record<string, unknown>;
+  if (typeof o.botId !== "string" || !/^[A-Za-z0-9_-]{1,32}$/.test(o.botId)) return { ok: false, error: "botId inválido." };
+  if (!BOT_STATES.includes(o.state as BotState)) return { ok: false, error: "state inválido." };
+  if (o.mode !== null && !TRADING_MODES.includes(o.mode as TradingModeName)) return { ok: false, error: "mode inválido." };
+  const symbols = strList(o.symbols, 20, 24);
+  const intervals = strList(o.intervals, 10, 8);
+  const strategies = strList(o.strategies, 20, 40);
+  if (!symbols || !intervals || !strategies) return { ok: false, error: "symbols/intervals/strategies inválidos." };
+  const open = o.openPositions;
+  if (typeof open !== "number" || !Number.isInteger(open) || open < 0 || open > 100) return { ok: false, error: "openPositions inválido." };
+  const startedAt = o.startedAt;
+  if (startedAt !== null && (typeof startedAt !== "number" || !Number.isFinite(startedAt) || startedAt < 0)) return { ok: false, error: "startedAt inválido." };
+  return {
+    ok: true,
+    status: { botId: o.botId, mode: o.mode as TradingModeName | null, state: o.state as BotState, symbols, intervals, strategies, openPositions: open, startedAt: startedAt as number | null },
+  };
+}
+
+export interface BotStatusStore {
+  put(status: BotStatus, nowMs: number): Promise<void>;
+  list(nowMs: number): Promise<BotStatusRow[]>;
+}
+
+const CREATE_SQL = "CREATE TABLE IF NOT EXISTS bot_status (bot_id TEXT PRIMARY KEY, json TEXT NOT NULL, updated_at INTEGER NOT NULL)";
+
+export class D1BotStatusStore implements BotStatusStore {
+  private ready = false;
+  constructor(private readonly db: D1Database) {}
+
+  private async ensure(): Promise<void> {
+    if (this.ready) return;
+    await this.db.prepare(CREATE_SQL).run();
+    this.ready = true;
+  }
+
+  async put(status: BotStatus, nowMs: number): Promise<void> {
+    await this.ensure();
+    await this.db
+      .prepare("INSERT INTO bot_status (bot_id, json, updated_at) VALUES (?, ?, ?) ON CONFLICT(bot_id) DO UPDATE SET json = excluded.json, updated_at = excluded.updated_at")
+      .bind(status.botId, JSON.stringify(status), nowMs)
+      .run();
+    // Limpeza barata: some o que está velho e mantém só os MAX_BOTS mais recentes.
+    await this.db.prepare("DELETE FROM bot_status WHERE updated_at < ?").bind(nowMs - MAX_AGE_MS).run();
+    await this.db
+      .prepare("DELETE FROM bot_status WHERE bot_id NOT IN (SELECT bot_id FROM bot_status ORDER BY updated_at DESC LIMIT ?)")
+      .bind(MAX_BOTS)
+      .run();
+  }
+
+  async list(nowMs: number): Promise<BotStatusRow[]> {
+    await this.ensure();
+    const rows = await this.db.prepare("SELECT json, updated_at FROM bot_status WHERE updated_at >= ? ORDER BY bot_id").bind(nowMs - MAX_AGE_MS).all<{ json: string; updated_at: number }>();
+    const out: BotStatusRow[] = [];
+    for (const r of rows.results ?? []) {
+      try {
+        const v = validateStatus(JSON.parse(r.json));
+        if (v.ok) out.push({ ...v.status, seenAt: r.updated_at });
+      } catch {
+        /* linha corrompida: ignorada */
+      }
+    }
+    return out;
+  }
+}
+
+export class InMemoryBotStatusStore implements BotStatusStore {
+  private rows = new Map<string, BotStatusRow>();
+  async put(status: BotStatus, nowMs: number): Promise<void> {
+    this.rows.set(status.botId, { ...status, seenAt: nowMs });
+    if (this.rows.size > MAX_BOTS) {
+      const oldest = [...this.rows.values()].sort((a, b) => a.seenAt - b.seenAt)[0];
+      this.rows.delete(oldest.botId);
+    }
+  }
+  async list(nowMs: number): Promise<BotStatusRow[]> {
+    return [...this.rows.values()].filter((r) => nowMs - r.seenAt <= MAX_AGE_MS).sort((a, b) => a.botId.localeCompare(b.botId));
+  }
+}

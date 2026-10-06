@@ -17,7 +17,9 @@ export type StrategyId =
   | "capitulation_reversal"
   | "volatility_squeeze"
   /** Sinal da memória de padrões (src/patterns): padrão repetido com histórico aprovado. */
-  | "pattern_memory";
+  | "pattern_memory"
+  /** Entrada manual do usuário na conta demo (Paper). */
+  | "manual";
 
 /**
  * Sinal gerado por uma estratégia sobre candles FECHADOS.

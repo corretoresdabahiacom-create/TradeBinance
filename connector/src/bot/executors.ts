@@ -5,6 +5,8 @@ import { fitTriggerPrice, type SymbolRules } from "../exchange/filters";
 import type { Candle, Direction, StrategyId, StrategySignal } from "../signals/types";
 import type { TradingMode } from "./config";
 import type { OrderPlan } from "./sizing";
+import { logger } from "../logger";
+import { freshAccount, type DemoSnapshot, type PaperAccountState, type PaperAccountStore } from "./paper-account";
 
 export interface ManagedPosition {
   symbol: string;
@@ -92,6 +94,12 @@ export interface Executor {
   cleanupFlatSymbol(symbol: string): Promise<boolean>;
   /** Uma rodada de vigilância de uma ficha (ver GuardTicket). */
   guard(ticket: GuardTicket, rules: SymbolRules, orphanStopPct: number): Promise<GuardOutcome>;
+  /** Só na conta demo: relê a conta guardada e devolve as posições simuladas que estavam abertas. */
+  reload?(): Promise<ManagedPosition[]>;
+  /** Só na conta demo: foto do saldo/resultado. */
+  snapshot?(): DemoSnapshot | null;
+  /** Só na conta demo: grava a conta no Worker (atualiza o resultado em aberto). */
+  persist?(): Promise<void>;
 }
 
 /**
@@ -114,6 +122,7 @@ const STRATEGY_CODE: Record<StrategyId, string> = {
   capitulation_reversal: "cr",
   volatility_squeeze: "vs",
   pattern_memory: "pm",
+  manual: "mn",
 };
 
 /**
@@ -128,36 +137,213 @@ export function clientOrderIdFor(mode: TradingMode, signal: StrategySignal): str
 }
 
 // ═════════════════════════════════════════════════════════════════════════
-// Modo PAPEL: preços reais, nenhuma ordem enviada. Mesmas regras de custo
-// e de "stop antes do alvo" do backtest.
+// Modo PAPER = CONTA DEMO. Preços e livro de ofertas REAIS, nenhuma ordem enviada.
+// Simula como seria operar de verdade:
+//   • saldo virtual que continua entre reinícios (guardado no Worker);
+//   • entrada a mercado pelo livro de ofertas real (spread + profundidade) e taxa taker;
+//   • margem isolada: a margem da posição sai do saldo livre; sem margem, não abre;
+//   • preço de liquidação (aproximado): perde a margem se o preço passar dele;
+//   • funding REAL cobrado/creditado a cada 8 h (00:00, 08:00 e 16:00 UTC) nas posições abertas;
+//   • stop antes do alvo, gap de abertura e slippage extra de stop (mesmas regras do backtest);
+//   • posições abertas sobrevivem a reinício (restauradas do Worker).
+// Limites da simulação: não há fila de ordens nem latência real (usa-se um pequeno custo fixo),
+// o funding usa o preço do candle da hora, e o preço de liquidação é uma aproximação
+// (margem de manutenção fixa) — a Binance usa faixas por tamanho de posição.
 // ═════════════════════════════════════════════════════════════════════════
+const FUNDING_PERIOD_MS = 8 * 3_600_000;
+/** Margem de manutenção usada no preço de liquidação (aproximação conservadora, 0,5%). */
+const MAINTENANCE_MARGIN_PCT = 0.5;
+/** Custo fixo de latência/seleção adversa em cima do preço do livro (0,01%). */
+const LATENCY_SLIPPAGE_PCT = 0.01;
+
+interface PaperOpen {
+  position: ManagedPosition;
+  leverage: number;
+  marginUsd: number;
+  liqPrice: number;
+  fundingCursor: number;
+  fundingUsd: number;
+  markPrice: number;
+}
+
+export interface PaperExecutorOptions {
+  store?: PaperAccountStore;
+  now?: () => number;
+  /** false = só o slippage fixo (sem consultar o livro de ofertas). */
+  useDepth?: boolean;
+}
+
 export class PaperExecutor implements Executor {
   readonly mode: TradingMode = "paper";
-  private cash: number;
+  private state: PaperAccountState | null = null;
+  private readonly open_ = new Map<string, PaperOpen>();
+  private readonly store: PaperAccountStore | null;
+  private readonly now: () => number;
+  private readonly useDepth: boolean;
+  private restored: ManagedPosition[] = [];
+  private lastFundingTry = 0;
+  private persistFailed = false;
 
   constructor(
     private readonly market: FuturesClient,
-    startBalance: number,
+    private readonly startBalance: number,
     private readonly feePctPerSide = 0.05,
+    /** Slippage fixo: usado quando o livro de ofertas não está disponível e nas saídas decididas por candle. */
     private readonly slippagePct = 0.02,
     /** Slippage extra de stop (ordem a mercado em movimento rápido) — igual ao backtest. */
-    private readonly extraStopSlippagePct = 0.05
+    private readonly extraStopSlippagePct = 0.05,
+    opts: PaperExecutorOptions = {}
   ) {
-    this.cash = startBalance;
+    this.store = opts.store ?? null;
+    this.now = opts.now ?? Date.now;
+    this.useDepth = opts.useDepth ?? true;
   }
 
+  // ── conta ───────────────────────────────────────────────────────────────
+  private adopt(s: PaperAccountState): void {
+    this.state = s;
+    this.open_.clear();
+    this.restored = [];
+    for (const r of s.positions) {
+      const position: ManagedPosition = {
+        symbol: r.symbol,
+        interval: r.interval,
+        strategyId: r.strategyId as ManagedPosition["strategyId"],
+        direction: r.direction,
+        quantity: r.quantity,
+        entryPrice: r.entryPrice,
+        stopTrigger: r.stopTrigger,
+        targetTrigger: r.targetTrigger,
+        openedAt: r.openedAt,
+        riskUsd: r.riskUsd,
+        clientOrderId: r.clientOrderId,
+        signalCloseTime: r.signalCloseTime,
+        entryFeeUsd: r.entryFeeUsd,
+        recovered: true,
+      };
+      this.open_.set(r.symbol, { position, leverage: r.leverage, marginUsd: r.marginUsd, liqPrice: r.liqPrice, fundingCursor: r.fundingCursor, fundingUsd: r.fundingUsd, markPrice: r.markPrice });
+      this.restored.push(position);
+    }
+  }
+
+  private async ensure(): Promise<PaperAccountState> {
+    if (this.state) return this.state;
+    let loaded: PaperAccountState | null = null;
+    try {
+      loaded = (await this.store?.load()) ?? null;
+    } catch (err) {
+      // Sem o Worker não dá para saber o saldo guardado: começar do zero e depois sobrescrever o saldo real seria enganoso.
+      throw new Error(`Conta demo: não consegui ler o saldo guardado no Worker (${(err as Error).message}).`);
+    }
+    if (loaded) this.adopt(loaded);
+    else {
+      this.state = freshAccount(this.startBalance, this.now());
+      await this.persist();
+    }
+    return this.state!;
+  }
+
+  /**
+   * Relê a conta guardada (partida, religar depois de PARAR TUDO, conta zerada) e devolve as
+   * posições simuladas que estavam abertas, para o robô voltar a acompanhá-las.
+   */
+  async reload(): Promise<ManagedPosition[]> {
+    this.state = null;
+    await this.ensure();
+    const out = this.restored;
+    this.restored = [];
+    return out;
+  }
+
+  private marginUsed(): number {
+    let m = 0;
+    for (const o of this.open_.values()) m += o.marginUsd;
+    return m;
+  }
+
+  private unrealized(): number {
+    let u = 0;
+    for (const o of this.open_.values()) {
+      const sign = o.position.direction === "LONG" ? 1 : -1;
+      u += sign * Number(o.position.quantity) * (o.markPrice - o.position.entryPrice);
+    }
+    return u;
+  }
+
+  /** Foto da conta (saldo, resultado em aberto, taxas, funding...). */
+  snapshot(): DemoSnapshot | null {
+    const s = this.state;
+    if (!s) return null;
+    const unrealized = this.unrealized();
+    return {
+      startBalance: s.startBalance,
+      cash: s.cash,
+      equity: s.cash + unrealized,
+      realizedUsd: s.realizedUsd,
+      feesUsd: s.feesUsd,
+      fundingUsd: s.fundingUsd,
+      unrealizedUsd: unrealized,
+      marginUsedUsd: this.marginUsed(),
+      trades: s.trades,
+      wins: s.wins,
+      openPositions: this.open_.size,
+    };
+  }
+
+  /** Grava a conta no Worker. Falha de rede não derruba nada: tenta de novo na próxima mudança. */
+  async persist(): Promise<void> {
+    const s = this.state;
+    if (!s || !this.store) return;
+    s.unrealizedUsd = this.unrealized();
+    s.marginUsedUsd = this.marginUsed();
+    s.positions = [...this.open_.values()].map((o) => ({
+      symbol: o.position.symbol,
+      interval: o.position.interval,
+      strategyId: o.position.strategyId,
+      direction: o.position.direction,
+      quantity: o.position.quantity,
+      entryPrice: o.position.entryPrice,
+      stopTrigger: o.position.stopTrigger,
+      targetTrigger: o.position.targetTrigger,
+      openedAt: o.position.openedAt,
+      riskUsd: o.position.riskUsd,
+      clientOrderId: o.position.clientOrderId,
+      signalCloseTime: o.position.signalCloseTime,
+      entryFeeUsd: o.position.entryFeeUsd,
+      leverage: o.leverage,
+      marginUsd: o.marginUsd,
+      liqPrice: o.liqPrice,
+      fundingCursor: o.fundingCursor,
+      fundingUsd: o.fundingUsd,
+      markPrice: o.markPrice,
+    }));
+    try {
+      const r = await this.store.save(s);
+      this.persistFailed = false;
+      if (r.stale) this.adopt(r.stale); // conta zerada em outro lugar: segue com a nova
+    } catch (err) {
+      if (!this.persistFailed) logger.warn("Conta demo: não consegui gravar no Worker — o saldo segue na memória e será regravado", { error: (err as Error).message });
+      this.persistFailed = true;
+    }
+  }
+
+  // ── Executor ────────────────────────────────────────────────────────────
   async balance(): Promise<number> {
-    return this.cash;
+    const s = await this.ensure();
+    return s.cash - this.marginUsed();
   }
 
   async referencePrice(symbol: string): Promise<number> {
-    return (await this.market.premiumIndex(symbol)).markPrice;
+    const mark = (await this.market.premiumIndex(symbol)).markPrice;
+    const o = this.open_.get(symbol);
+    if (o) o.markPrice = mark;
+    return mark;
   }
 
   async prepareSymbol(): Promise<void> {}
 
   async existingPositionAmount(): Promise<number> {
-    return 0;
+    return 0; // a conta demo nunca tem posição na Binance
   }
 
   async cleanupFlatSymbol(): Promise<boolean> {
@@ -165,48 +351,153 @@ export class PaperExecutor implements Executor {
   }
 
   async guard(): Promise<GuardOutcome> {
-    return { kind: "flat", resultUsd: null }; // papel nunca tem posição na exchange
+    return { kind: "flat", resultUsd: null };
+  }
+
+  /**
+   * Preço de execução de uma ordem a mercado: média ponderada pelo livro de ofertas REAL
+   * (compra consome as vendas, venda consome as compras) mais o custo fixo de latência.
+   * Sem livro (falha de rede), cai no slippage fixo sobre a referência.
+   */
+  private async fill(symbol: string, side: "BUY" | "SELL", qty: number, ref: number): Promise<number> {
+    const sign = side === "BUY" ? 1 : -1;
+    const fixed = ref * (1 + (sign * this.slippagePct) / 100);
+    if (!this.useDepth) return fixed;
+    try {
+      const book = await this.market.depth(symbol, 20);
+      const levels = side === "BUY" ? book.asks : book.bids;
+      if (levels.length === 0) return fixed;
+      let remaining = qty;
+      let cost = 0;
+      for (const [price, size] of levels) {
+        const take = Math.min(size, remaining);
+        cost += price * take;
+        remaining -= take;
+        if (remaining <= 1e-12) break;
+      }
+      // Ordem maior que o livro visível: o resto sai 0,05% além do último nível.
+      if (remaining > 1e-12) cost += levels[levels.length - 1][0] * (1 + (sign * 0.05) / 100) * remaining;
+      const vwap = cost / qty;
+      return vwap * (1 + (sign * LATENCY_SLIPPAGE_PCT) / 100);
+    } catch {
+      return fixed;
+    }
   }
 
   async open(signal: StrategySignal, plan: OrderPlan): Promise<OpenOutcome> {
+    const s = await this.ensure();
     const ref = await this.referencePrice(signal.symbol);
-    const entryPrice = signal.direction === "LONG" ? ref * (1 + this.slippagePct / 100) : ref * (1 - this.slippagePct / 100);
     const qty = Number(plan.quantity);
+    const entryPrice = await this.fill(signal.symbol, signal.direction === "LONG" ? "BUY" : "SELL", qty, ref);
+    const marginUsd = (qty * entryPrice) / plan.leverage;
+    const free = s.cash - this.marginUsed();
+    if (marginUsd > free) {
+      return { ok: false, severity: "warning", reason: `Margem insuficiente na conta demo: a posição pede ${marginUsd.toFixed(2)} de margem e há ${free.toFixed(2)} livres.` };
+    }
     const fee = qty * entryPrice * (this.feePctPerSide / 100);
-    this.cash -= fee;
-    return {
-      ok: true,
-      warnings: [],
-      position: {
-        symbol: signal.symbol,
-        interval: signal.interval,
-        strategyId: signal.strategyId,
-        direction: signal.direction,
-        quantity: plan.quantity,
-        entryPrice,
-        stopTrigger: plan.stopTrigger,
-        targetTrigger: plan.targetTrigger,
-        openedAt: Date.now(),
-        riskUsd: plan.riskUsd,
-        clientOrderId: clientOrderIdFor("paper", signal),
-        signalCloseTime: signal.candleCloseTime,
-        entryFeeUsd: fee,
-      },
+    s.cash -= fee;
+    s.feesUsd += fee;
+    const mmr = MAINTENANCE_MARGIN_PCT / 100;
+    const liqPrice = signal.direction === "LONG" ? entryPrice * (1 - 1 / plan.leverage + mmr) : entryPrice * (1 + 1 / plan.leverage - mmr);
+    const openedAt = this.now();
+    const position: ManagedPosition = {
+      symbol: signal.symbol,
+      interval: signal.interval,
+      strategyId: signal.strategyId,
+      direction: signal.direction,
+      quantity: plan.quantity,
+      entryPrice,
+      stopTrigger: plan.stopTrigger,
+      targetTrigger: plan.targetTrigger,
+      openedAt,
+      riskUsd: plan.riskUsd,
+      clientOrderId: clientOrderIdFor("paper", signal),
+      signalCloseTime: signal.candleCloseTime,
+      entryFeeUsd: fee,
     };
+    this.open_.set(signal.symbol, { position, leverage: plan.leverage, marginUsd, liqPrice, fundingCursor: openedAt, fundingUsd: 0, markPrice: ref });
+    await this.persist();
+    return { ok: true, warnings: [], position };
   }
 
-  private settle(position: ManagedPosition, rawExit: number, exitReason: string): CheckOutcome {
-    const slip = this.slippagePct + (exitReason === "stop" ? this.extraStopSlippagePct : 0);
-    const exit = position.direction === "LONG" ? rawExit * (1 - slip / 100) : rawExit * (1 + slip / 100);
+  /** Funding REAL liquidado desde a abertura (ou desde o último acerto): longs pagam quando a taxa é positiva. */
+  private async applyFunding(o: PaperOpen, candles: Candle[] = []): Promise<void> {
+    const now = this.now();
+    const firstBoundary = Math.floor(o.fundingCursor / FUNDING_PERIOD_MS) * FUNDING_PERIOD_MS + FUNDING_PERIOD_MS;
+    if (firstBoundary > now) return; // nenhum horário de funding passou ainda
+    if (now - this.lastFundingTry < 60_000) return;
+    this.lastFundingTry = now;
+    let rows: Array<{ fundingTime: number; fundingRate: number }>;
+    try {
+      rows = await this.market.fundingHistory(o.position.symbol, o.fundingCursor + 1, now, 50);
+    } catch {
+      return; // tenta de novo no próximo ciclo
+    }
+    const s = this.state!;
+    const sign = o.position.direction === "LONG" ? 1 : -1;
+    const qty = Number(o.position.quantity);
+    let applied = false;
+    for (const r of rows) {
+      if (r.fundingTime <= o.fundingCursor || r.fundingTime > now) continue;
+      const c = candles.find((k) => k.openTime <= r.fundingTime && r.fundingTime <= k.closeTime);
+      const price = c?.close ?? o.markPrice ?? o.position.entryPrice;
+      const payment = -sign * qty * price * r.fundingRate;
+      s.cash += payment;
+      s.fundingUsd += payment;
+      o.fundingUsd += payment;
+      o.fundingCursor = r.fundingTime;
+      applied = true;
+    }
+    if (applied) await this.persist();
+  }
+
+  private async settle(position: ManagedPosition, rawExit: number, exitReason: string, marketFill?: number): Promise<CheckOutcome> {
+    const s = await this.ensure();
+    const o = this.open_.get(position.symbol);
+    const stopExtra = exitReason === "stop" ? this.extraStopSlippagePct : 0;
+    const isLong = position.direction === "LONG";
+    let exit: number;
+    if (marketFill !== undefined) {
+      // Saída a mercado pelo livro real (+ slippage extra se for stop).
+      exit = isLong ? marketFill * (1 - stopExtra / 100) : marketFill * (1 + stopExtra / 100);
+    } else {
+      const slip = this.slippagePct + stopExtra;
+      exit = isLong ? rawExit * (1 - slip / 100) : rawExit * (1 + slip / 100);
+    }
     const qty = Number(position.quantity);
-    const sign = position.direction === "LONG" ? 1 : -1;
-    const exitFee = qty * exit * (this.feePctPerSide / 100);
-    const pnl = sign * qty * (exit - position.entryPrice) - exitFee;
-    this.cash += pnl;
-    return { closed: true, resultUsd: pnl - position.entryFeeUsd, exitReason, exitPrice: exit };
+    const sign = isLong ? 1 : -1;
+    let reason = exitReason;
+    let grossPnl = sign * qty * (exit - position.entryPrice);
+    let exitFee = qty * exit * (this.feePctPerSide / 100);
+    // Liquidação: se o preço de saída passou do preço de liquidação, a margem se perde por inteiro.
+    if (o && (isLong ? exit <= o.liqPrice : exit >= o.liqPrice)) {
+      exit = o.liqPrice;
+      grossPnl = -o.marginUsd;
+      exitFee = 0;
+      reason = "liquidacao";
+    }
+    s.cash += grossPnl - exitFee;
+    s.realizedUsd += grossPnl;
+    s.feesUsd += exitFee;
+    const funding = o?.fundingUsd ?? 0;
+    const resultUsd = grossPnl - exitFee - position.entryFeeUsd + funding;
+    s.trades += 1;
+    if (resultUsd > 0) s.wins += 1;
+    this.open_.delete(position.symbol);
+    await this.persist();
+    return { closed: true, resultUsd, exitReason: reason, exitPrice: exit };
   }
 
   async check(position: ManagedPosition, candles: Candle[]): Promise<CheckOutcome> {
+    await this.ensure();
+    let o = this.open_.get(position.symbol);
+    if (!o) {
+      // Posição que o robô conhece mas a conta não (não deveria acontecer): recria o registro com os dados da própria posição.
+      const qty = Number(position.quantity);
+      o = { position, leverage: 1, marginUsd: qty * position.entryPrice, liqPrice: position.direction === "LONG" ? position.entryPrice * 0.005 : position.entryPrice * 1.995, fundingCursor: position.openedAt, fundingUsd: 0, markPrice: position.entryPrice };
+      this.open_.set(position.symbol, o);
+    }
+    await this.applyFunding(o, candles);
     const stop = Number(position.stopTrigger);
     const target = Number(position.targetTrigger);
     const isLong = position.direction === "LONG";
@@ -227,13 +518,21 @@ export class PaperExecutor implements Executor {
     }
     // Entre fechamentos, confere o preço atual para não esperar o candle fechar.
     const mark = await this.referencePrice(position.symbol);
-    if (isLong ? mark <= stop : mark >= stop) return this.settle(position, mark, "stop");
+    if (isLong ? mark <= stop : mark >= stop) {
+      const f = await this.fill(position.symbol, isLong ? "SELL" : "BUY", Number(position.quantity), mark);
+      return this.settle(position, mark, "stop", f);
+    }
     if (isLong ? mark >= target : mark <= target) return this.settle(position, mark, "target");
     return { closed: false };
   }
 
   async closeAtMarket(position: ManagedPosition, _rules: SymbolRules, reason: string): Promise<CheckOutcome> {
-    return this.settle(position, await this.referencePrice(position.symbol), reason);
+    await this.ensure();
+    const o = this.open_.get(position.symbol);
+    if (o) await this.applyFunding(o);
+    const mark = await this.referencePrice(position.symbol);
+    const f = await this.fill(position.symbol, position.direction === "LONG" ? "SELL" : "BUY", Number(position.quantity), mark);
+    return this.settle(position, mark, reason, f);
   }
 }
 

@@ -120,5 +120,34 @@ CREATE TABLE IF NOT EXISTS bot_control (
   id INTEGER PRIMARY KEY CHECK (id = 1),
   halt TEXT NOT NULL,
   disconnect INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL,
+  stop_all INTEGER NOT NULL DEFAULT 0,
+  mode TEXT
+);
+
+-- Quem está trabalhando agora: um status por robô/coletor (o connector envia a cada ~30 s).
+CREATE TABLE IF NOT EXISTS bot_status (
+  bot_id TEXT PRIMARY KEY,
+  json TEXT NOT NULL,
   updated_at INTEGER NOT NULL
+);
+
+-- Conta DEMO do modo Paper (uma linha só): saldo virtual, resultado, taxas, funding e posições simuladas.
+CREATE TABLE IF NOT EXISTS paper_account (
+  id INTEGER PRIMARY KEY CHECK (id = 1),
+  json TEXT NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+
+-- Entradas manuais na conta demo (Paper): o painel pede, o robô executa e devolve o resultado.
+CREATE TABLE IF NOT EXISTS manual_orders (
+  id TEXT PRIMARY KEY,
+  symbol TEXT NOT NULL,
+  direction TEXT NOT NULL,
+  value_usd REAL NOT NULL,
+  interval TEXT NOT NULL,
+  created_at INTEGER NOT NULL,
+  status TEXT NOT NULL,
+  message TEXT,
+  resolved_at INTEGER
 );

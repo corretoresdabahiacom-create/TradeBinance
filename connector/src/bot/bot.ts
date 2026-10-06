@@ -11,9 +11,11 @@ import { decisionToSignal, directionLabel, PatternEngine, type PendingBase } fro
 import { SettingsSource, uploadOccurrences } from "../patterns/worker-sync";
 import { DEFAULT_SETTINGS, type BotSettings } from "../patterns/settings";
 import type { Candle, StrategySignal } from "../signals/types";
+import { logger } from "../logger";
 import { ControlSource, DEFAULT_CONTROL, type ControlState } from "./control";
 import { redactConfig, type BotConfig } from "./config";
 import { EventReporter } from "./events";
+import { WorkerPaperAccountStore } from "./paper-account";
 import { ExchangeExecutor, PaperExecutor, type CheckOutcome, type Executor, type GuardTicket, type ManagedPosition } from "./executors";
 import {
   canOpenPosition,
@@ -27,6 +29,7 @@ import {
   type RiskState,
 } from "./risk";
 import { planOrder } from "./sizing";
+import { planManualEntry } from "./manual-entry";
 
 const LOOP_MS = 20_000;
 /** Sinal só é aceito se o candle fechou há pouco — nunca age em candle velho (ex.: após reinício). */
@@ -47,7 +50,14 @@ export interface WorkerLink {
   fetchImpl?: typeof fetch;
   /** Só para testes: intervalo de leitura do botão de emergência. */
   controlPollMs?: number;
+  /** Depois de PARAR TUDO, por quanto tempo o robô ainda consulta o painel (padrão 60 s). Passado isso, para de perguntar. */
+  stopPollWindowMs?: number;
+  /** Opcional: depois da janela, espia o painel a cada tanto tempo (0 = nunca; só reiniciando o serviço). */
+  stopWakeMs?: number;
 }
+
+/** Depois de PARAR TUDO o robô consulta o painel por 1 minuto e então para de perguntar. */
+export const STOP_POLL_WINDOW_MS = 60_000;
 
 /**
  * Bot de sinais + execução para Binance USDⓈ-M Futures.
@@ -87,6 +97,14 @@ export class TradingBot {
   private controlBusy = false;
   /** false = desconectado pelo aplicativo: nenhuma chamada privada à conta. */
   private accountReady = false;
+  /** PARAR TUDO: nenhuma leitura de candle nem de conta; só consulta o controle para saber quando religar. */
+  private stopped = false;
+  private stoppedAt: number | null = null;
+  private lastWakeAt = 0;
+  private dormantLogged = false;
+  /** Já carregou relógio, regras dos símbolos, elegibilidade e memória de padrões? */
+  private marketReady = false;
+  private startedAt: number | null = null;
   private readonly patterns: PatternEngine;
   private readonly fundingHistory = new Map<string, Array<{ fundingTime: number; fundingRate: number }>>();
   private patternEligible = new Set<string>();
@@ -123,7 +141,9 @@ export class TradingBot {
           });
     this.executor =
       cfg.mode === "paper"
-        ? new PaperExecutor(this.market, cfg.paperStartBalance)
+        ? new PaperExecutor(this.market, cfg.paperStartBalance, undefined, undefined, undefined, {
+            store: worker ? new WorkerPaperAccountStore(worker.workerUrl, worker.token, worker.fetchImpl ?? fetch) : undefined,
+          })
         : new ExchangeExecutor(cfg.mode, this.trading, cfg.quoteAsset);
   }
 
@@ -248,6 +268,38 @@ export class TradingBot {
     await this.pollControl();
     const offline = this.control.disconnect;
 
+    if (this.stopped) {
+      // Começou já em PARAR TUDO: não lê candle nenhum até religarem.
+      this.risk = createRiskState(0, Date.now());
+    } else {
+      await this.initMarket();
+      if (offline) {
+        this.risk = createRiskState(0, Date.now()); // sem conta: só observa o mercado até reconectarem
+      } else {
+        await this.connectAccount(true);
+      }
+    }
+    if (this.stopRequested) return; // pediram para parar durante a inicialização
+    this.controlTimer = setInterval(() => void this.pollControl(), this.worker?.controlPollMs ?? CONTROL_POLL_MS);
+    this.startedAt = Date.now();
+    this.running = true;
+    void this.tick();
+  }
+
+  /** Relógio da Binance, regras dos símbolos, elegibilidade e memória de padrões (leituras de mercado). */
+  private async initMarket(): Promise<void> {
+    if (this.marketReady) {
+      // Religando depois de PARAR TUDO: os candles do intervalo parado não existem aqui — refaz a memória com o histórico real.
+      try {
+        await this.trading.syncTime();
+      } catch (err) {
+        if (this.cfg.mode !== "paper") throw err;
+      }
+      await this.refreshEligibility();
+      await this.syncSettings(true);
+      await this.bootstrapPatterns();
+      return;
+    }
     // Relógio da Binance também no papel: decide "candle fechado" pelo
     // horário do servidor, não pelo relógio da máquina.
     try {
@@ -262,16 +314,58 @@ export class TradingBot {
     await this.refreshEligibility();
     await this.syncSettings(true);
     await this.bootstrapPatterns();
+    this.marketReady = true;
+  }
 
-    if (offline) {
-      this.risk = createRiskState(0, Date.now()); // sem conta: só observa o mercado até reconectarem
-    } else {
-      await this.connectAccount(true);
+  /**
+   * Parado há mais que a janela (1 min): o robô deixa de consultar o painel. Para voltar é preciso
+   * reiniciar o serviço (Railway) depois de usar Religar tudo no aplicativo.
+   */
+  isDormant(): boolean {
+    if (!this.stopped || this.stoppedAt === null) return false;
+    const dormant = Date.now() - this.stoppedAt > (this.worker?.stopPollWindowMs ?? STOP_POLL_WINDOW_MS);
+    if (dormant && !this.dormantLogged) {
+      this.dormantLogged = true;
+      logger.warn("Parado há mais de 1 minuto: o robô deixou de consultar o painel. Para religar, use Religar tudo no aplicativo e reinicie o serviço no Railway.");
     }
-    if (this.stopRequested) return; // pediram para parar durante a inicialização
-    this.controlTimer = setInterval(() => void this.pollControl(), this.worker?.controlPollMs ?? CONTROL_POLL_MS);
-    this.running = true;
-    void this.tick();
+    return dormant;
+  }
+
+  /** Estado atual do controle (o conector de mercado usa para parar a coleta junto). */
+  get controlState(): ControlState {
+    return this.control;
+  }
+
+  /** Modo em que este robô roda. */
+  get mode(): BotConfig["mode"] {
+    return this.cfg.mode;
+  }
+
+  /** Há posição aberta (ou em vigilância)? Trocar de modo nesse caso deixaria dinheiro sem dono. */
+  hasExposure(): boolean {
+    return this.positions.size > 0 || this.guards.size > 0;
+  }
+
+  /** Conta demo (só no Paper): grava saldo e resultado em aberto no Worker. */
+  async persistDemo(): Promise<void> {
+    await this.executor.persist?.();
+  }
+
+  /** Resumo para o painel: quem está trabalhando e em que estado. */
+  snapshot() {
+    const c = this.control;
+    const state = this.stopped ? "stopped" : c.disconnect ? "disconnected" : c.halt === "emergency" ? "emergency" : c.halt === "pause" ? "paused" : "running";
+    const strategies = this.activeStrategies().map((s) => s.id as string);
+    if (this.settings.patternMemory.enabled) strategies.push(PATTERN_STRATEGY_ID);
+    return {
+      mode: this.cfg.mode,
+      state: state as "running" | "paused" | "emergency" | "disconnected" | "stopped",
+      symbols: [...this.cfg.symbols],
+      intervals: [...this.cfg.intervals],
+      strategies,
+      openPositions: this.positions.size,
+      startedAt: this.startedAt,
+    };
   }
 
   /** Para o bot. Espera o ciclo em andamento terminar — nunca corta uma entrada entre a ordem e o stop. */
@@ -288,30 +382,131 @@ export class TradingBot {
     if (this.cfg.mode !== "paper" && (await this.trading.isHedgeMode())) {
       throw new Error("A conta está em Hedge Mode. O bot exige One-way Mode (Binance Futures → Preferências → Modo de Posição).");
     }
+    // Conta demo: relê o saldo guardado e volta a acompanhar as posições simuladas que estavam abertas.
+    const restored = (await this.executor.reload?.()) ?? [];
     const balance = await this.executor.balance();
     this.risk = createRiskState(balance, Date.now());
     if (this.cfg.mode !== "paper") await this.restoreTodayFromExchange(balance);
+    for (const pos of restored) {
+      registerOpen(this.risk, pos.symbol);
+      this.positions.set(pos.symbol, pos);
+      this.events.emit(pos.symbol, "reconciliation", "info", `Conta demo: posição simulada ${pos.direction} em ${pos.symbol} restaurada e voltou a ser acompanhada.`, { position: pos });
+    }
     await this.reconcile(atStartup);
     this.accountReady = true;
   }
 
   /** Entradas novas bloqueadas pelo aplicativo (pausa, emergência ou conta desconectada)? */
   private controlBlocksEntries(): string | null {
+    if (this.control.stopAll) return "PARAR TUDO acionado no aplicativo — nenhuma operação.";
     if (this.control.disconnect) return "Conta desconectada pelo aplicativo — nenhuma operação.";
     if (this.control.halt === "emergency") return "Botão de emergência acionado — nenhuma operação.";
     if (this.control.halt === "pause") return "Robô pausado pelo aplicativo — nenhuma entrada nova.";
     return null;
   }
 
+  private readonly manualSeen = new Set<string>();
+
+  /** Entradas MANUAIS pedidas no painel (só conta demo). Cada pedido é executado no máximo uma vez e vale 2 minutos. */
+  private async handleManualOrders(): Promise<void> {
+    const src = this.controlSource;
+    if (!src || !this.accountReady) return; // conta ainda ligando: o pedido continua valendo e é visto no próximo ciclo
+    const orders = src.pendingOrders().filter((o) => !this.manualSeen.has(o.id));
+    if (orders.length === 0) return;
+    this.controlBusy = true;
+    try {
+      if (this.tickInFlight) await this.tickInFlight.catch(() => undefined);
+      for (const o of orders) {
+        this.manualSeen.add(o.id);
+        if (this.manualSeen.size > 200) this.manualSeen.delete(this.manualSeen.values().next().value as string);
+        let result: { ok: boolean; message: string };
+        try {
+          result = await this.runManualOrder(o);
+        } catch (err) {
+          result = { ok: false, message: `Erro ao executar a entrada manual: ${(err as Error).message}` };
+        }
+        if (!result.ok) this.events.emit(o.symbol, "entry_rejected", "info", `Entrada manual recusada: ${result.message}`, { manual: true });
+        await this.postManualResult(o.id, result);
+      }
+    } finally {
+      this.controlBusy = false;
+    }
+  }
+
+  private async runManualOrder(o: { symbol: string; interval: "15m" | "1h"; direction: "LONG" | "SHORT"; valueUsd: number; createdAt: number }): Promise<{ ok: boolean; message: string }> {
+    if (Date.now() - o.createdAt > 120_000) return { ok: false, message: "pedido antigo (mais de 2 minutos): nada foi executado." };
+    if (this.cfg.mode !== "paper") return { ok: false, message: "entrada manual só existe no modo Paper." };
+    if (!this.accountReady) return { ok: false, message: "a conta demo ainda não está ligada. Tente de novo em instantes." };
+    const blocked = this.control.stopAll || this.control.disconnect || this.control.halt === "emergency";
+    if (blocked) return { ok: false, message: "emergência, conta desconectada ou tudo parado." };
+    if (!this.cfg.symbols.includes(o.symbol)) return { ok: false, message: `o robô não acompanha ${o.symbol} (BOT_SYMBOLS).` };
+    if (!this.cfg.intervals.includes(o.interval)) return { ok: false, message: `o robô não acompanha o tempo ${o.interval} (BOT_INTERVALS).` };
+    if (this.positions.has(o.symbol) || this.guards.has(o.symbol)) return { ok: false, message: `já existe uma posição em ${o.symbol}. Espere fechar.` };
+    if (this.positions.size + this.guards.size >= this.cfg.maxOpenPositions) return { ok: false, message: "limite de posições abertas atingido." };
+    const rules = this.rules.get(o.symbol);
+    if (!rules) return { ok: false, message: `regras de ${o.symbol} ainda não carregadas.` };
+
+    const candles = closedCandlesOnly(await this.market.klines(o.symbol, o.interval, 120), this.market.serverNow() - 1000);
+    const [balance, ref] = await Promise.all([this.executor.balance(), this.executor.referencePrice(o.symbol)]);
+    const planned = planManualEntry({
+      symbol: o.symbol,
+      interval: o.interval,
+      direction: o.direction,
+      valueUsd: o.valueUsd,
+      entryPrice: ref,
+      candles,
+      rules,
+      freeBalance: balance,
+      maxLeverage: this.cfg.maxLeverage,
+      now: Date.now(),
+    });
+    if (!planned.ok) return { ok: false, message: planned.reason };
+    const { plan, signal } = planned;
+    const outcome = await this.executor.open(signal, plan, rules);
+    if (!outcome.ok) return { ok: false, message: outcome.reason };
+    registerOpen(this.risk, o.symbol);
+    this.positions.set(o.symbol, outcome.position);
+    this.events.emit(o.symbol, "position_opened", "info", `${signal.direction} MANUAL aberto na conta demo (${o.valueUsd.toFixed(2)} USDT, ${o.interval}).`, {
+      position: outcome.position,
+      plan,
+      reasons: signal.reasons,
+      manual: true,
+    });
+    return {
+      ok: true,
+      message: `${signal.direction} aberto a ${outcome.position.entryPrice.toFixed(2)} · stop ${plan.stopTrigger} · alvo ${plan.targetTrigger} · tamanho ${plan.quantity}`,
+    };
+  }
+
+  private async postManualResult(id: string, r: { ok: boolean; message: string }): Promise<void> {
+    if (!this.worker) return;
+    try {
+      await (this.worker.fetchImpl ?? fetch)(`${this.worker.workerUrl}/api/ingest/paper-orders/result`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${this.worker.token}` },
+        body: JSON.stringify({ id, status: r.ok ? "done" : "rejected", message: r.message.slice(0, 480) }),
+        signal: AbortSignal.timeout(10_000),
+      });
+    } catch (err) {
+      logger.warn("Não consegui devolver o resultado da entrada manual ao Worker", { error: (err as Error).message });
+    }
+  }
+
   /** Lê o controle no Worker e, se mudou, aplica. Nunca roda duas vezes ao mesmo tempo. */
   private async pollControl(): Promise<void> {
     if (!this.controlSource || this.controlBusy) return;
+    if (this.isDormant()) {
+      const wake = this.worker?.stopWakeMs ?? 0;
+      if (!(wake > 0 && Date.now() - this.lastWakeAt >= wake)) return; // nenhuma pergunta ao painel
+      this.lastWakeAt = Date.now();
+    }
     const { changed, errors } = await this.controlSource.refresh();
     if (errors?.length && Date.now() - this.settingsErrorAt > 30 * 60_000 && this.control.halt !== "none") {
       // Só avisa se já havia bloqueio: manter o bloqueio por falha de rede é o comportamento seguro, mas precisa estar visível.
       this.settingsErrorAt = Date.now();
       this.events.emit(this.primarySymbol, "error", "warning", `Não foi possível ler o controle do aplicativo (${errors.join("; ")}). O robô mantém o último estado: ${this.control.halt}.`);
     }
+    if (this.cfg.mode === "paper" && !this.stopped) await this.handleManualOrders();
     if (!changed) return;
     this.controlBusy = true;
     try {
@@ -333,6 +528,31 @@ export class TradingBot {
     const prev = this.control;
     this.control = next;
     const sym = this.primarySymbol;
+    // Só o modo mudou (quem troca de robô é o connector): nada a aplicar aqui.
+    if (prev.halt === next.halt && prev.disconnect === next.disconnect && prev.stopAll === next.stopAll) return;
+    if (next.stopAll) {
+      this.events.emit(sym, "control_applied", "critical", "PARAR TUDO acionado no aplicativo: fechando as posições do robô, largando a conta e parando de ler candles.", { control: next });
+      await this.flattenOwnPositions();
+      if (this.accountReady) await this.reconcile(); // posições alheias saem com stop garantido antes de largar a conta
+      this.accountReady = false;
+      this.stopped = true;
+      this.stoppedAt = Date.now();
+      this.dormantLogged = false;
+      this.events.emit(sym, "control_applied", "warning", "TUDO PARADO: sem leitura de candles, sem conta e sem envio de dados. Para voltar, use Religar tudo no aplicativo.", { control: next });
+      return;
+    }
+    if (this.stopped) {
+      // Saindo do PARAR TUDO: religa a leitura de mercado antes de qualquer outra coisa.
+      this.stopped = false;
+      this.stoppedAt = null;
+      try {
+        await this.initMarket();
+      } catch (err) {
+        this.stopped = true;
+        this.stoppedAt = Date.now();
+        throw err;
+      }
+    }
     if (next.disconnect) {
       this.events.emit(sym, "control_applied", "critical", "Conta DESCONECTADA pelo aplicativo: fechando as posições do robô e parando de usar a conta.", { control: next });
       await this.flattenOwnPositions();
@@ -351,7 +571,7 @@ export class TradingBot {
       return;
     }
     // Liberado
-    if (prev.disconnect && !this.accountReady) {
+    if ((prev.disconnect || prev.stopAll) && !this.accountReady) {
       await this.connectAccount(false);
       this.events.emit(sym, "control_applied", "info", "Conta reconectada e robô liberado pelo aplicativo.", { control: next });
     } else {
@@ -595,6 +815,7 @@ export class TradingBot {
     if (!this.running) return;
     try {
       if (this.controlBusy) return; // aplicando um comando do aplicativo; o ciclo volta logo depois
+      if (this.stopped) return; // PARAR TUDO: nenhuma leitura de candle, de conta ou de mercado
       if (!this.control.disconnect && !this.accountReady) {
         try {
           await this.connectAccount(false); // religação que falhou antes: tenta de novo
@@ -851,6 +1072,10 @@ export class TradingBot {
         resultUsd: outcome.resultUsd,
         resultR: pos.riskUsd > 0 ? outcome.resultUsd / pos.riskUsd : null,
         exitReason: outcome.exitReason,
+        exitPrice: outcome.exitPrice ?? null,
+        entryPrice: pos.entryPrice,
+        direction: pos.direction,
+        openedAt: pos.openedAt,
         estimated: Boolean(outcome.estimated),
       }
     );

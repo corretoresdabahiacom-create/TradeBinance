@@ -48,7 +48,7 @@ export interface EligibilityRow {
 
 /**
  * Lê os eventos do bot (sinais, entradas, fechamentos, relatório de
- * elegibilidade) do Worker a cada 30 s. Em caso de falha, mantém o último
+ * elegibilidade) do Worker a cada 15 s. Em caso de falha, mantém o último
  * resultado bom e informa o erro — nunca inventa estado do bot.
  */
 export function useBotEvents() {
@@ -59,7 +59,7 @@ export function useBotEvents() {
         // Eventos da memória de padrões têm consulta própria (são muitos e grandes).
         params: { limit: 200, hours: 168, types: GENERAL_TYPES.join(",") },
       }).then((b) => b.events),
-    30_000,
+    15_000, // entradas e saídas do robô aparecem no gráfico em até ~15 s
     []
   );
   return { events: s.data, error: s.error };

@@ -1,18 +1,18 @@
 import { useCallback, useEffect, useState } from "react";
 import { apiRequest, errorText } from "../lib/api";
-import type { ControlState } from "../types/bot-control";
+import { normalizeControl, type BotStatusRow, type ControlState } from "../types/bot-control";
 import { usePolling } from "./usePolling";
 
 export type ControlSaveResult = { ok: true } | { ok: false; error: string };
 
 /**
- * Lê o controle de emergência a cada 15 s e envia mudanças (com a senha de
+ * Lê o controle (e quais robôs estão trabalhando) a cada 15 s e envia mudanças (com a senha de
  * administrador, que só existe na memória desta aba). Depois de enviar,
  * mostra o novo estado na hora; o robô confirma em até ~10 s por um evento.
  */
 export function useBotControl() {
   const s = usePolling(
-    (signal) => apiRequest<{ control: ControlState; updatedAt: number | null; editable: boolean }>("/api/bot/control", { signal }),
+    (signal) => apiRequest<{ control: ControlState; updatedAt: number | null; editable: boolean; bots?: BotStatusRow[] }>("/api/bot/control", { signal }),
     15_000,
     []
   );
@@ -27,7 +27,7 @@ export function useBotControl() {
         body: { control: next },
       });
       if (!body.control || typeof body.updatedAt !== "number") return { ok: false, error: "O Worker não confirmou. Recarregue a página e confira." };
-      setOverride({ control: body.control, updatedAt: body.updatedAt });
+      setOverride({ control: normalizeControl(body.control), updatedAt: body.updatedAt });
       return { ok: true };
     } catch (err) {
       return { ok: false, error: errorText(err) };
@@ -35,7 +35,8 @@ export function useBotControl() {
   }, []);
 
   return {
-    control: override?.control ?? s.data?.control ?? null,
+    control: override?.control ?? (s.data?.control ? normalizeControl(s.data.control) : null),
+    bots: s.data?.bots ?? [],
     updatedAt: override?.updatedAt ?? s.data?.updatedAt ?? null,
     editable: s.data?.editable ?? false,
     error: s.error,

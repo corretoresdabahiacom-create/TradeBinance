@@ -1,7 +1,7 @@
 import { logger } from "../logger";
 
 /**
- * Lê do Worker o controle de emergência comandado pelo aplicativo.
+ * Lê do Worker o controle do robô (pausa, emergência, desconectar, PARAR TUDO e modo) comandado pelo aplicativo.
  *
  * CÓPIA FIEL do trecho de worker/src/lib/bot-control.ts (pacotes separados);
  * um teste no Worker compara as duas cópias. Se o Worker estiver fora do ar,
@@ -12,12 +12,19 @@ import { logger } from "../logger";
 export type HaltMode = "none" | "pause" | "emergency";
 export const HALT_MODES: HaltMode[] = ["none", "pause", "emergency"];
 
+export type TradingModeName = "paper" | "testnet" | "live";
+export const TRADING_MODES: TradingModeName[] = ["paper", "testnet", "live"];
+
 export interface ControlState {
   halt: HaltMode;
   disconnect: boolean;
+  /** PARAR TUDO: fecha as posições do robô, larga a conta e para de ler candles e de enviar dados. */
+  stopAll: boolean;
+  /** Modo escolhido no aplicativo; null = o modo do TRADING_MODE configurado no connector. */
+  mode: TradingModeName | null;
 }
 
-export const DEFAULT_CONTROL: ControlState = { halt: "none", disconnect: false };
+export const DEFAULT_CONTROL: ControlState = { halt: "none", disconnect: false, stopAll: false, mode: null };
 
 export type ControlResult = { ok: true; control: ControlState } | { ok: false; errors: string[] };
 
@@ -27,16 +34,21 @@ export function validateControl(input: unknown): ControlResult {
   const errors: string[] = [];
   if (!HALT_MODES.includes(o.halt as HaltMode)) errors.push("halt precisa ser none, pause ou emergency.");
   if (typeof o.disconnect !== "boolean") errors.push("disconnect precisa ser verdadeiro/falso.");
+  if (o.stopAll !== undefined && typeof o.stopAll !== "boolean") errors.push("stopAll precisa ser verdadeiro/falso.");
+  if (o.mode !== undefined && o.mode !== null && !TRADING_MODES.includes(o.mode as TradingModeName)) errors.push("mode precisa ser paper, testnet, live ou nulo.");
   if (errors.length) return { ok: false, errors };
-  const disconnect = o.disconnect === true;
-  // Desconectar implica emergência: nunca fica "desconectado mas operando".
+  const stopAll = o.stopAll === true;
+  // Parar tudo implica desconectar, e desconectar implica emergência: nunca fica "parado mas operando".
+  const disconnect = stopAll || o.disconnect === true;
   const halt = disconnect ? "emergency" : (o.halt as HaltMode);
-  return { ok: true, control: { halt, disconnect } };
+  const mode = (o.mode ?? null) as TradingModeName | null;
+  return { ok: true, control: { halt, disconnect, stopAll, mode } };
 }
 
 export class ControlSource {
   private current: ControlState = DEFAULT_CONTROL;
   private updatedAt: number | null = null;
+  private orders: ManualOrderRequest[] = [];
 
   constructor(
     private readonly workerUrl: string,
@@ -46,6 +58,11 @@ export class ControlSource {
 
   get(): ControlState {
     return this.current;
+  }
+
+  /** Entradas manuais (conta demo) esperando o robô, vistas na última leitura. */
+  pendingOrders(): ManualOrderRequest[] {
+    return this.orders;
   }
 
   get lastUpdatedAt(): number | null {
@@ -60,18 +77,47 @@ export class ControlSource {
         signal: AbortSignal.timeout(10_000),
       });
       if (!resp.ok) return { changed: false, errors: [`HTTP ${resp.status}`] };
-      const body = (await resp.json()) as { control?: unknown; updatedAt?: number | null };
+      const body = (await resp.json()) as { control?: unknown; updatedAt?: number | null; orders?: unknown };
       const v = validateControl(body.control);
       if (!v.ok) {
         logger.warn("Controle do Worker inválido — mantendo o anterior", { errors: v.errors });
         return { changed: false, errors: v.errors };
       }
+      this.orders = parseOrders(body.orders);
       this.updatedAt = typeof body.updatedAt === "number" ? body.updatedAt : null;
-      const changed = v.control.halt !== this.current.halt || v.control.disconnect !== this.current.disconnect;
+      const cur = this.current;
+      const changed = v.control.halt !== cur.halt || v.control.disconnect !== cur.disconnect || v.control.stopAll !== cur.stopAll || v.control.mode !== cur.mode;
       this.current = v.control;
       return { changed };
     } catch (err) {
       return { changed: false, errors: [(err as Error).message] };
     }
   }
+}
+
+/** Pedido de entrada manual na conta demo (formato de worker/src/lib/manual-orders.ts). */
+export interface ManualOrderRequest {
+  id: string;
+  symbol: string;
+  direction: "LONG" | "SHORT";
+  valueUsd: number;
+  interval: "15m" | "1h";
+  createdAt: number;
+}
+
+function parseOrders(raw: unknown): ManualOrderRequest[] {
+  if (!Array.isArray(raw)) return [];
+  const out: ManualOrderRequest[] = [];
+  for (const r of raw.slice(0, 5)) {
+    if (typeof r !== "object" || r === null) continue;
+    const o = r as Record<string, unknown>;
+    if (typeof o.id !== "string" || !/^[a-z0-9-]{8,40}$/.test(o.id)) continue;
+    if (typeof o.symbol !== "string" || !/^[A-Z0-9]{5,20}$/.test(o.symbol)) continue;
+    if (o.direction !== "LONG" && o.direction !== "SHORT") continue;
+    if (typeof o.valueUsd !== "number" || !(o.valueUsd >= 10) || !Number.isFinite(o.valueUsd)) continue;
+    if (o.interval !== "15m" && o.interval !== "1h") continue;
+    if (typeof o.createdAt !== "number") continue;
+    out.push({ id: o.id, symbol: o.symbol, direction: o.direction, valueUsd: o.valueUsd, interval: o.interval, createdAt: o.createdAt });
+  }
+  return out;
 }

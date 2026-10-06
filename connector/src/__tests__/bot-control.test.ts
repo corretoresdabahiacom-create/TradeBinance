@@ -1,3 +1,4 @@
+import { paperRoute } from "./fake-paper-route";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { loadBotConfig } from "../bot/config";
 import { EventReporter, type BotEvent } from "../bot/events";
@@ -86,10 +87,16 @@ const cfgEnv = {
 };
 
 /** Worker falso só com o botão de emergência; o teste muda `state` quando quiser. */
-function workerWithControl(state: { halt: string; disconnect: boolean }) {
-  const fetchImpl = (async (input: string) => {
+function workerWithControl(state: { halt: string; disconnect: boolean; stopAll?: boolean; mode?: string | null }, counter?: { gets: number }) {
+  const paper = paperRoute();
+  const fetchImpl = (async (input: string, init?: RequestInit) => {
     const url = new URL(input);
-    if (url.pathname === "/api/bot/control") return new Response(JSON.stringify({ control: state, updatedAt: 1 }));
+    const demo = await paper(url, init);
+    if (demo) return demo;
+    if (url.pathname === "/api/bot/control") {
+      if (counter) counter.gets++;
+      return new Response(JSON.stringify({ control: state, updatedAt: 1 }));
+    }
     return new Response("{}", { status: 404 });
   }) as unknown as typeof fetch;
   return { workerUrl: "https://worker.fake", token: "t", fetchImpl, controlPollMs: 20 };
@@ -135,5 +142,140 @@ describe("botão de emergência no robô", () => {
     state.disconnect = false;
     await waitFor(() => events.captured.some((e) => e.type === "control_applied" && /reconectada/i.test(e.message)));
     await bot.stop();
+  });
+});
+
+describe("PARAR TUDO no robô", () => {
+  const publicCalls = (calls: string[]) => calls.filter((c) => c === "/fapi/v1/klines").length;
+
+  it("com posição aberta: fecha a do robô, para de ler candles e, ao religar, volta a ler", async () => {
+    const stub = stubBinance(Date.now(), 66500);
+    vi.stubGlobal("fetch", stub.fake);
+    const state: { halt: string; disconnect: boolean; stopAll: boolean } = { halt: "none", disconnect: false, stopAll: false };
+    const events = new CapturingReporter();
+    const bot = new TradingBot(loadBotConfig(cfgEnv), events, workerWithControl(state));
+    await bot.start();
+    await waitFor(() => events.captured.some((e) => e.type === "position_opened"));
+    expect(bot.snapshot()).toMatchObject({ mode: "paper", state: "running", openPositions: 1, symbols: ["BTCUSDT"], intervals: ["15m"] });
+
+    state.stopAll = true;
+    await waitFor(() => events.captured.some((e) => e.type === "position_closed"));
+    await waitFor(() => bot.snapshot().state === "stopped");
+    expect((events.captured.find((e) => e.type === "position_closed")!.data as { exitReason: string }).exitReason).toBe("emergencia");
+    expect(events.captured.some((e) => e.type === "control_applied" && /TUDO PARADO/.test(e.message))).toBe(true);
+    expect(bot.controlState.stopAll).toBe(true);
+
+    // Parado: nenhuma leitura de candle por um bom tempo (vários ciclos de controle de 20 ms).
+    await new Promise((r) => setTimeout(r, 150));
+    const frozen = publicCalls(stub.calls);
+    await new Promise((r) => setTimeout(r, 250));
+    expect(publicCalls(stub.calls)).toBe(frozen);
+
+    state.stopAll = false;
+    state.halt = "none";
+    state.disconnect = false;
+    await waitFor(() => publicCalls(stub.calls) > frozen);
+    await waitFor(() => events.captured.some((e) => e.type === "control_applied" && /reconectada|liberado/i.test(e.message)));
+    expect(bot.snapshot().state).toBe("running");
+    await bot.stop();
+  });
+
+  it("subir já em PARAR TUDO: nenhuma leitura de mercado até religarem", async () => {
+    const stub = stubBinance(Date.now(), 66500);
+    vi.stubGlobal("fetch", stub.fake);
+    const state = { halt: "emergency", disconnect: true, stopAll: true };
+    const events = new CapturingReporter();
+    const bot = new TradingBot(loadBotConfig(cfgEnv), events, workerWithControl(state));
+    await bot.start();
+    await new Promise((r) => setTimeout(r, 200));
+    expect(stub.calls).toEqual([]);
+    expect(bot.snapshot().state).toBe("stopped");
+
+    state.halt = "none";
+    state.disconnect = false;
+    state.stopAll = false;
+    await waitFor(() => events.captured.some((e) => e.type === "position_opened"));
+    expect(stub.calls).toContain("/fapi/v1/exchangeInfo");
+    await bot.stop();
+  });
+
+  it("mudar só o modo no controle não dispara 'liberado' nem mexe no robô", async () => {
+    vi.stubGlobal("fetch", stubBinance(Date.now(), 66500).fake);
+    const state: { halt: string; disconnect: boolean; mode: string | null } = { halt: "pause", disconnect: false, mode: null };
+    const events = new CapturingReporter();
+    const bot = new TradingBot(loadBotConfig(cfgEnv), events, workerWithControl(state));
+    await bot.start();
+    await waitFor(() => events.captured.some((e) => e.type === "control_applied"));
+    const before = events.captured.filter((e) => e.type === "control_applied").length;
+    state.mode = "testnet";
+    await new Promise((r) => setTimeout(r, 200));
+    expect(events.captured.filter((e) => e.type === "control_applied")).toHaveLength(before);
+    expect(bot.controlState.mode).toBe("testnet");
+    expect(bot.snapshot().state).toBe("paused");
+    await bot.stop();
+  });
+});
+
+describe("depois de 1 minuto parado, o robô para de perguntar ao painel", () => {
+  it("janela esgotada: nenhuma consulta nova; só reiniciando (ou com STOP_WAKE) ele volta", async () => {
+    vi.stubGlobal("fetch", stubBinance(Date.now(), 66500).fake);
+    const state: { halt: string; disconnect: boolean; stopAll: boolean } = { halt: "emergency", disconnect: true, stopAll: true };
+    const counter = { gets: 0 };
+    const events = new CapturingReporter();
+    // janela de 120 ms no lugar de 60 s, só para o teste não demorar um minuto
+    const bot = new TradingBot(loadBotConfig(cfgEnv), events, { ...workerWithControl(state, counter), stopPollWindowMs: 120 });
+    await bot.start();
+    expect(bot.snapshot().state).toBe("stopped");
+    await new Promise((r) => setTimeout(r, 300));
+    expect(bot.isDormant()).toBe(true);
+    const frozen = counter.gets;
+    state.halt = "pause";
+    state.disconnect = false;
+    state.stopAll = false; // o usuário clicou Religar tudo, mas o robô já não está perguntando
+    await new Promise((r) => setTimeout(r, 300));
+    expect(counter.gets).toBe(frozen);
+    expect(bot.snapshot().state).toBe("stopped");
+    await bot.stop();
+  });
+
+  it("com STOP_WAKE configurado, espia o painel de vez em quando e religa PAUSADO (não opera sozinho)", async () => {
+    vi.stubGlobal("fetch", stubBinance(Date.now(), 66500).fake);
+    const state: { halt: string; disconnect: boolean; stopAll: boolean } = { halt: "emergency", disconnect: true, stopAll: true };
+    const events = new CapturingReporter();
+    const bot = new TradingBot(loadBotConfig(cfgEnv), events, { ...workerWithControl(state), stopPollWindowMs: 60, stopWakeMs: 150 });
+    await bot.start();
+    await new Promise((r) => setTimeout(r, 200));
+    expect(bot.isDormant()).toBe(true);
+    state.halt = "pause";
+    state.disconnect = false;
+    state.stopAll = false;
+    await waitFor(() => bot.snapshot().state === "paused");
+    await new Promise((r) => setTimeout(r, 200));
+    expect(events.captured.some((e) => e.type === "position_opened")).toBe(false); // religou pausado: nada opera sozinho
+    await bot.stop();
+  });
+});
+
+describe("chaves por modo", () => {
+  const base = { BOT_SYMBOLS: "BTCUSDT", BOT_INTERVALS: "15m" };
+  it("testnet usa as chaves da testnet quando existem; sem elas, cai no par antigo", () => {
+    const a = loadBotConfig({ ...base, TRADING_MODE: "testnet", BINANCE_TESTNET_API_KEY: "tk", BINANCE_TESTNET_API_SECRET: "ts", BINANCE_API_KEY: "rk", BINANCE_API_SECRET: "rs" });
+    expect(a.apiKey).toBe("tk");
+    const b = loadBotConfig({ ...base, TRADING_MODE: "testnet", BINANCE_API_KEY: "rk", BINANCE_API_SECRET: "rs" });
+    expect(b.apiKey).toBe("rk");
+    expect(() => loadBotConfig({ ...base, TRADING_MODE: "testnet", BINANCE_TESTNET_API_KEY: "tk" })).toThrow(/juntas/);
+  });
+
+  it("real nunca usa a chave da testnet e exige a confirmação no connector", () => {
+    const env = { ...base, BINANCE_TESTNET_API_KEY: "tk", BINANCE_TESTNET_API_SECRET: "ts" };
+    expect(() => loadBotConfig({ ...env, TRADING_MODE: "live", LIVE_TRADING_CONFIRM: "EU_ENTENDO_QUE_E_DINHEIRO_REAL" })).toThrow(/BINANCE_API_KEY/);
+    expect(() => loadBotConfig({ ...env, BINANCE_API_KEY: "rk", BINANCE_API_SECRET: "rs" }, "live")).toThrow(/LIVE_TRADING_CONFIRM/);
+    const ok = loadBotConfig({ ...env, BINANCE_API_KEY: "rk", BINANCE_API_SECRET: "rs", LIVE_TRADING_CONFIRM: "EU_ENTENDO_QUE_E_DINHEIRO_REAL" }, "live");
+    expect(ok.mode).toBe("live");
+    expect(ok.apiKey).toBe("rk");
+  });
+
+  it("o modo pedido pelo aplicativo vale sobre o TRADING_MODE", () => {
+    expect(loadBotConfig({ ...base, TRADING_MODE: "testnet", BINANCE_API_KEY: "k", BINANCE_API_SECRET: "s" }, "paper").mode).toBe("paper");
   });
 });

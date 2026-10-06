@@ -82,22 +82,34 @@ function list(env: Env, key: string, fallback: string[]): string[] {
  * erro e o bot não inicia — nunca cai silenciosamente num modo mais
  * arriscado por causa de um valor mal digitado.
  */
-export function loadBotConfig(env: Env = process.env): BotConfig {
-  const modeRaw = (env.TRADING_MODE ?? "paper").trim().toLowerCase();
+export function loadBotConfig(env: Env = process.env, modeOverride?: TradingMode | null): BotConfig {
+  const modeRaw = (modeOverride ?? env.TRADING_MODE ?? "paper").trim().toLowerCase();
   if (!["paper", "testnet", "live"].includes(modeRaw)) {
     throw new Error(`TRADING_MODE inválido: "${modeRaw}". Use paper, testnet ou live.`);
   }
   const mode = modeRaw as TradingMode;
 
-  const apiKey = env.BINANCE_API_KEY?.trim() || undefined;
-  const apiSecret = env.BINANCE_API_SECRET?.trim() || undefined;
+  // A testnet tem chaves próprias (diferentes das da conta real). BINANCE_TESTNET_API_KEY/SECRET têm
+  // prioridade na testnet; sem elas, vale o par BINANCE_API_KEY/SECRET (comportamento antigo).
+  // No modo REAL só vale BINANCE_API_KEY/SECRET — nunca a chave da testnet.
+  const testnetKey = mode === "testnet" ? env.BINANCE_TESTNET_API_KEY?.trim() || undefined : undefined;
+  const testnetSecret = mode === "testnet" ? env.BINANCE_TESTNET_API_SECRET?.trim() || undefined : undefined;
+  if (mode === "testnet" && Boolean(testnetKey) !== Boolean(testnetSecret)) {
+    throw new Error("Testnet: defina BINANCE_TESTNET_API_KEY e BINANCE_TESTNET_API_SECRET juntas.");
+  }
+  const apiKey = testnetKey ?? (env.BINANCE_API_KEY?.trim() || undefined);
+  const apiSecret = testnetSecret ?? (env.BINANCE_API_SECRET?.trim() || undefined);
 
   if (mode !== "paper" && (!apiKey || !apiSecret)) {
-    throw new Error(`TRADING_MODE=${mode} exige BINANCE_API_KEY e BINANCE_API_SECRET.`);
+    throw new Error(
+      mode === "testnet"
+        ? "Modo testnet exige BINANCE_TESTNET_API_KEY e BINANCE_TESTNET_API_SECRET (ou BINANCE_API_KEY/SECRET)."
+        : `Modo ${mode} exige BINANCE_API_KEY e BINANCE_API_SECRET.`
+    );
   }
   if (mode === "live" && env.LIVE_TRADING_CONFIRM !== LIVE_CONFIRM_PHRASE) {
     throw new Error(
-      `TRADING_MODE=live exige LIVE_TRADING_CONFIRM=${LIVE_CONFIRM_PHRASE}. ` +
+      `Modo REAL exige LIVE_TRADING_CONFIRM=${LIVE_CONFIRM_PHRASE} no connector (Railway). ` +
         "Sem isso o bot não envia ordem com dinheiro real."
     );
   }

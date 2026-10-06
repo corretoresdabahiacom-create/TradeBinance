@@ -571,21 +571,30 @@ export const HELP_SECTIONS: Array<HelpSection & { group: (typeof HELP_GROUPS)[nu
         <Table
           head={["Modo", "O que acontece", "Quando usar"]}
           rows={[
-            [<C key="p">paper</C>, "Preços reais, nenhuma ordem enviada. Resultado simulado.", "Sempre primeiro (1–2 semanas)."],
+            [<C key="p">paper</C>, "CONTA DEMO: preços e livro de ofertas reais, saldo virtual que continua entre reinícios, taxas, funding e margem simulados. Nenhuma ordem enviada.", "Padrão e sempre primeiro (1–2 semanas)."],
             [<C key="t">testnet</C>, "Ordens reais na Binance de teste, com dinheiro fictício.", "Depois do papel (4–8 semanas)."],
             [<C key="l">live</C>, "Ordens reais com dinheiro real.", "Só se a testnet confirmar o histórico."],
           ]}
         />
         <p>
-          O modo é escolhido pela variável <C>TRADING_MODE</C> no Railway. Para o modo real também é obrigatório{" "}
-          <C>LIVE_TRADING_CONFIRM=EU_ENTENDO_QUE_E_DINHEIRO_REAL</C>.
+          <strong>Trocar de modo pelo aplicativo:</strong> na barra de controle (topo do painel), linha <strong>Modo</strong>, toque em Paper,
+          Testnet ou Real, informe a senha de administrador e confirme. O robô <strong>nunca troca sozinho</strong>: o seletor só funciona com{" "}
+          <strong>PARAR TUDO</strong> ativo. Sequência: PARAR TUDO → escolher o modo → <strong>Religar tudo</strong> (volta pausado) → <strong>Liberar</strong>.
+          A linha <strong>Trabalhando agora</strong> mostra em qual modo ele está de fato. Sem escolha, o modo é sempre Paper (<C>TRADING_MODE</C> deixou de escolher o modo).
         </p>
+        <Note kind="warn">
+          O aplicativo escolhe o modo, mas nunca concede acesso a dinheiro: para Testnet e Real o Railway precisa ter as chaves, e para o Real também{" "}
+          <C>LIVE_TRADING_CONFIRM=EU_ENTENDO_QUE_E_DINHEIRO_REAL</C>. Sem isso o robô recusa a troca, continua no modo atual e a barra explica o
+          motivo. O Real sempre entra <strong>pausado</strong> (você digita REAL para confirmar e depois usa Liberar). A troca também espera se
+          houver posição aberta: PARAR TUDO fecha as posições do robô antes de largar a conta.
+        </Note>
+        <p>Chaves no Railway: Testnet → <C>BINANCE_TESTNET_API_KEY</C> / <C>BINANCE_TESTNET_API_SECRET</C>; Real → <C>BINANCE_API_KEY</C> / <C>BINANCE_API_SECRET</C> (a chave da testnet nunca é usada no Real).</p>
         <strong>Como trocar de modo (vale para os três)</strong>
         <ol>
-          <li>Railway → seu serviço do connector → aba Variables.</li>
-          <li>Edite as variáveis do modo desejado (listas abaixo) e salve. O Railway reinicia o robô sozinho em 1–2 minutos.</li>
+          <li>No aplicativo: barra de controle → Modo → escolha o modo e confirme (o jeito mais simples).</li>
+          <li>As chaves do modo (listas abaixo) ficam no Railway; quem escolhe o modo é sempre você, no aplicativo.</li>
           <li>
-            Confirme no painel, em “Robô e sinais” (campo Modo), e no log do Railway: <C>Bot iniciado em modo …</C>.
+            Confirme em “Trabalhando agora” e no log do Railway: <C>Bot iniciado em modo …</C>.
           </li>
         </ol>
         <strong>Papel (simulado) — comece aqui</strong>
@@ -593,7 +602,7 @@ export const HELP_SECTIONS: Array<HelpSection & { group: (typeof HELP_GROUPS)[nu
           <li>
             Variáveis: <C>BOT_ENABLED=true</C> e <C>TRADING_MODE=paper</C>. Não precisa de chave da Binance.
           </li>
-          <li>Deixe rodando 1–2 semanas. As operações aparecem em “Robô e sinais” com saldo simulado (<C>PAPER_START_BALANCE</C>).</li>
+          <li>Deixe rodando 1–2 semanas. As operações aparecem em “Robô e sinais” e o card “Conta demo” mostra patrimônio, taxas, funding e margem. O saldo inicial é <C>PAPER_START_BALANCE</C>; para recomeçar use “Zerar conta demo” (só com PARAR TUDO). Limites: sem fila de ordens nem latência real, liquidação aproximada e funding calculado com o preço do candle.</li>
           <li>Ative os avisos (seção “Avisos”) para ver os sinais no celular. Nada é enviado à Binance.</li>
           <li>Só avance se o robô tiver operado, os resultados fizerem sentido e as travas aparecerem funcionando.</li>
         </ol>
@@ -602,7 +611,8 @@ export const HELP_SECTIONS: Array<HelpSection & { group: (typeof HELP_GROUPS)[nu
           <li>Na Binance, abra o Demo Trading de Futuros e gere uma API Key e um Secret lá (diferentes das chaves reais).</li>
           <li>Conta em One-way Mode (Preferências → Modo de Posição).</li>
           <li>
-            Railway: <C>TRADING_MODE=testnet</C>, <C>BINANCE_API_KEY</C> e <C>BINANCE_API_SECRET</C>. Para operar os sinais da memória, também{" "}
+            Railway: <C>BINANCE_TESTNET_API_KEY</C> e <C>BINANCE_TESTNET_API_SECRET</C> (e escolha Testnet no aplicativo ou use{" "}
+            <C>TRADING_MODE=testnet</C>). Para operar os sinais da memória, também{" "}
             <C>PATTERN_TRADING_ALLOWED=true</C> e, no painel, “O robô também opera esses sinais”.
           </li>
           <li>Confira na Binance de teste: cada entrada precisa aparecer com o stop e o alvo, e o fechamento registrado no painel.</li>
@@ -613,8 +623,8 @@ export const HELP_SECTIONS: Array<HelpSection & { group: (typeof HELP_GROUPS)[nu
           <li>Pré-requisito: testnet funcionando sem surpresas e os avisos (Telegram/WhatsApp/celular) já testados.</li>
           <li>Crie uma sub-conta só para o robô, com pouco dinheiro. Chave só com “Enable Reading” e “Enable Futures”, SEM saque, restrita ao IP do Railway.</li>
           <li>
-            Railway: <C>TRADING_MODE=live</C>, <C>BINANCE_API_KEY</C>, <C>BINANCE_API_SECRET</C> e{" "}
-            <C>LIVE_TRADING_CONFIRM=EU_ENTENDO_QUE_E_DINHEIRO_REAL</C>.
+            Railway: <C>BINANCE_API_KEY</C>, <C>BINANCE_API_SECRET</C> e{" "}
+            <C>LIVE_TRADING_CONFIRM=EU_ENTENDO_QUE_E_DINHEIRO_REAL</C>; depois escolha Real no aplicativo (ou use <C>TRADING_MODE=live</C>).
           </li>
           <li>Antes de deixar sozinho, teste os botões Pausar e EMERGÊNCIA no painel e veja “robô confirmou às …”.</li>
           <li>
@@ -622,7 +632,7 @@ export const HELP_SECTIONS: Array<HelpSection & { group: (typeof HELP_GROUPS)[nu
             além de avisar cada abertura/fechamento de operação.
           </li>
           <li>
-            Para voltar ao papel: acione EMERGÊNCIA, troque <C>TRADING_MODE=paper</C> e confira na Binance se não sobrou posição (posições abertas
+            Para voltar ao papel: acione EMERGÊNCIA, escolha Paper no aplicativo e confira na Binance se não sobrou posição (posições abertas
             ficam protegidas pelo stop, mas só são fechadas por você ou por um novo comando).
           </li>
         </ol>
@@ -743,7 +753,11 @@ export const HELP_SECTIONS: Array<HelpSection & { group: (typeof HELP_GROUPS)[nu
             ["Pausar", "Nenhuma entrada nova. Posições abertas seguem com stop e acompanhadas."],
             ["EMERGÊNCIA", "Bloqueia tudo e fecha a mercado as posições que o próprio robô abriu. Posições que você abriu à mão na Binance não são tocadas (só ficam com stop)."],
             ["Desconectar conta", "Faz a emergência e depois o robô para de usar a sua conta (nem saldo, nem ordens). Só observa o mercado. Para cortar de vez, apague também a chave em Binance → Gerenciamento de API."],
-            ["Liberar / reconectar", "Volta a operar, com as mesmas travas de risco de sempre."],
+            [
+              "PARAR TUDO",
+              "Todos os robôs ligados ao painel fecham as posições que abriram, largam a conta, param de ler candles e de coletar o mercado e deixam de enviar dados ao Worker. Continuam consultando o painel por 1 minuto; depois disso PARAM de perguntar (para religar: Religar tudo e reiniciar o serviço no Railway, ou defina STOP_WAKE_MINUTES). A coleta fica com um buraco no período parado (nada é inventado).",
+            ],
+            ["Liberar / reconectar / religar tudo", "Religar tudo NÃO inicia o robô operando: ele volta pausado (em qualquer modo) até você usar Liberar. As travas de risco são as de sempre."],
           ]}
         />
         <p>
@@ -757,6 +771,36 @@ export const HELP_SECTIONS: Array<HelpSection & { group: (typeof HELP_GROUPS)[nu
         <p>
           <strong>Instalar o app:</strong> no computador (Chrome/Edge) use o botão <strong>Instalar app</strong> no topo; no Android, “Instalar app” ou
           “Adicionar à tela inicial”; no iPhone/iPad, Compartilhar → “Adicionar à Tela de Início”. O ícone abre o painel em janela própria.
+        </p>
+      </>
+    ),
+  },
+  {
+    id: "grafico-entrada-manual",
+    group: "Robô",
+    title: "Gráfico de velas, entrada manual e modo claro",
+    keywords: "grafico velas candle entrada manual paper demo onde entrar stop alvo modo claro escuro tema",
+    body: (
+      <>
+        <p>
+          <strong>Gráfico de velas:</strong> velas de 15 minutos ou 1 hora <strong>sempre oficiais da Binance Futures</strong> (fapi.binance.com,
+          dados públicos, sem chave). Tempo real pelo WebSocket da Binance (selo “● AO VIVO · Binance”); se o WebSocket não abrir no seu
+          navegador, o REST da Binance a cada 3 s; se o navegador não alcançar a Binance, o histórico vem pela ponte do Worker, que só repassa a
+          resposta da Binance. Se a Binance não responder por nenhum caminho, o gráfico fica vazio com o aviso “Binance sem resposta” — nunca
+          mostra dado de outra fonte. Os triângulos <strong>▲/▼</strong> são entradas compradas/vendidas (do robô ou manuais) e os losangos{" "}
+          <strong>◆/◇</strong> são saídas no lucro/prejuízo. Com posição aberta aparecem entrada, stop e alvo. Quando uma estratégia dispara num candle
+          recém-fechado, a faixa <strong>ENTRAR / stop / alvo</strong> mostra “onde entrar”; se o sinal não passou no backtest de elegibilidade, o
+          robô não opera e a faixa é só informativa. Não é recomendação.
+        </p>
+        <p>
+          <strong>Entrada manual (só Paper):</strong> escolha Comprar ou Vender, o tempo (15 min ou 1 hora), o valor da posição em USDT e informe a
+          senha de administrador. O robô executa na conta demo com o livro de ofertas, taxas e funding reais e responde na lista abaixo do formulário.
+          Stop = 1,5× ATR do tempo escolhido; alvo = 2× o risco; a posição fecha por stop, alvo ou tempo máximo. Funciona com o robô pausado; é
+          recusada em emergência, conta desconectada ou PARAR TUDO. Um pedido que o robô não atender em 2 minutos expira e nada é executado. Nunca
+          envia ordem à Binance.
+        </p>
+        <p>
+          <strong>Modo claro:</strong> botão “☀ Modo claro / ☾ Modo escuro” no topo. A escolha fica guardada neste navegador; o padrão é escuro.
         </p>
       </>
     ),
@@ -1266,9 +1310,12 @@ LIVE_TRADING_CONFIRM=EU_ENTENDO_QUE_E_DINHEIRO_REAL`}</Cmd>
           [<C key="2">WORKER_URL</C>, "Endereço do Worker."],
           [<C key="3">INGEST_TOKEN</C>, "Senha compartilhada com o Worker."],
           [<C key="4">BOT_ENABLED</C>, "true liga o robô (sinais/ordens); false só coleta dados."],
-          [<C key="5">TRADING_MODE</C>, "paper, testnet ou live."],
+          [<C key="5">TRADING_MODE</C>, "Ignorado: o modo é escolhido no aplicativo (padrão Paper)."],
+          [<C key="5b">STOP_POLL_WINDOW_SECONDS</C>, "Depois de PARAR TUDO, por quanto tempo o robô ainda consulta o painel (padrão 60)."],
+          [<C key="5c">STOP_WAKE_MINUTES</C>, "0 = depois da janela nunca mais pergunta; N = espia o painel a cada N minutos (padrão 0)."],
           [<C key="6">LIVE_TRADING_CONFIRM</C>, "Frase obrigatória para o modo real."],
-          [<C key="7">BINANCE_API_KEY / SECRET</C>, "Chaves (só testnet/live)."],
+          [<C key="7">BINANCE_API_KEY / SECRET</C>, "Chaves da conta real (modo Real; na testnet servem se não houver as chaves próprias)."],
+          [<C key="7b">BINANCE_TESTNET_API_KEY / SECRET</C>, "Chaves da testnet (modo Testnet). Opcionais: sem elas vale BINANCE_API_KEY/SECRET."],
           [<C key="8">BOT_SYMBOLS</C>, "Ativos que o robô analisa (separados por vírgula)."],
           [<C key="9">BOT_INTERVALS</C>, "Tempos gráficos (ex.: 15m,1h)."],
           [<C key="10">BOT_STRATEGIES</C>, "Vazio = todas as 5 estratégias."],
