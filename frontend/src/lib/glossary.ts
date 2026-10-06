@@ -62,6 +62,6 @@ export const glossary: Record<string, GlossaryEntry> = {
   confluenceScore: {
     term: "Confluence Score",
     definition:
-      "Combinação ponderada e explicável de vários fatores mensuráveis (estrutura, delta, imbalance, etc.). NÃO é uma probabilidade de acerto nem uma taxa histórica — essas só existem após backtesting com amostra documentada.",
+      "Nota de −10 a +10 que combina, com pesos fixos, fatores medidos (estrutura, delta, imbalance etc.) no último minuto fechado. NÃO é chance de acerto nem taxa histórica — essas só existem após backtesting com amostra documentada.",
   },
 };

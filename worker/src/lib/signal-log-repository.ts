@@ -34,6 +34,7 @@ export interface SignalLogStore {
   /** Timestamp do sinal mais recente já gravado para este símbolo, ou null se nenhum. Usado para debounce. */
   latestTimestamp(symbol: string): Promise<number | null>;
   queryRange(symbol: string, fromMs: number, toMs: number): Promise<SignalLogEntry[]>;
+  deleteOlderThan(cutoffMs: number): Promise<void>;
 }
 
 interface SignalRow {
@@ -128,9 +129,13 @@ export class D1SignalLogStore implements SignalLogStore {
       .all<SignalRow>();
     return results.map(rowToEntry);
   }
+
+  async deleteOlderThan(cutoffMs: number): Promise<void> {
+    await this.db.prepare("DELETE FROM signals WHERE timestamp < ?").bind(cutoffMs).run();
+  }
 }
 
-/** Fallback em memória — mesma limitação documentada em trade-repository.ts. */
+/** Fallback em memória — só para desenvolvimento local (ver bar-repository.ts). */
 export class InMemorySignalLogStore implements SignalLogStore {
   private readonly entries: SignalLogEntry[] = [];
 
@@ -148,5 +153,9 @@ export class InMemorySignalLogStore implements SignalLogStore {
     return this.entries
       .filter((e) => e.symbol === symbol && e.timestamp >= fromMs && e.timestamp <= toMs)
       .sort((a, b) => a.timestamp - b.timestamp);
+  }
+
+  async deleteOlderThan(cutoffMs: number): Promise<void> {
+    for (let i = this.entries.length - 1; i >= 0; i--) if (this.entries[i].timestamp < cutoffMs) this.entries.splice(i, 1);
   }
 }

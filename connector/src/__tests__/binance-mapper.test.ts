@@ -5,8 +5,8 @@ import {
   classifySide,
   isAggTradeMessage,
   normalizeAggTrade,
-} from "../gateway/binance-mapper";
-import type { RawBinanceAggTrade } from "../types/market-data";
+} from "../binance-mapper";
+import type { RawBinanceAggTrade } from "../types";
 
 function makeRawTrade(overrides: Partial<RawBinanceAggTrade> = {}): RawBinanceAggTrade {
   return {
@@ -106,15 +106,15 @@ describe("isAggTradeMessage — tratamento de mensagens inválidas", () => {
 });
 
 describe("buildAggTradeStreamUrl", () => {
-  it("gera a URL do stream público em minúsculas, conforme exigido pela Binance", () => {
+  it("gera a URL do stream público em minúsculas, com esquema wss (WebSocket real em Node.js)", () => {
     expect(buildAggTradeStreamUrl("BTCUSDT")).toBe(
-      "wss://fstream.binance.com/ws/btcusdt@aggTrade"
+      "wss://fstream.binance.com/market/ws/btcusdt@aggTrade"
     );
   });
 
   it("normaliza símbolo já em minúsculas", () => {
     expect(buildAggTradeStreamUrl("ethusdt")).toBe(
-      "wss://fstream.binance.com/ws/ethusdt@aggTrade"
+      "wss://fstream.binance.com/market/ws/ethusdt@aggTrade"
     );
   });
 });

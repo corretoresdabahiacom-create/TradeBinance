@@ -1,0 +1,1194 @@
+import { useState } from "react";
+
+/**
+ * Conteúdo da Central de Ajuda. Tudo em português, sem jargão sem
+ * explicação. Cada seção descreve O QUE aparece na tela, O QUE cada
+ * botão faz e O QUE fazer quando algo dá errado.
+ */
+
+export interface HelpSection {
+  id: string;
+  group: string;
+  title: string;
+  /** Palavras extras para a busca (sinônimos que não aparecem no texto). */
+  keywords: string;
+  body: React.ReactNode;
+}
+
+// ── Peças de texto reutilizáveis ─────────────────────────────────────────
+
+function Defs({ items }: { items: Array<[React.ReactNode, React.ReactNode]> }) {
+  return (
+    <dl className="help-defs">
+      {items.map(([k, v], i) => (
+        <div key={i} className="help-defs__row">
+          <dt>{k}</dt>
+          <dd>{v}</dd>
+        </div>
+      ))}
+    </dl>
+  );
+}
+
+function Note({ kind = "info", children }: { kind?: "info" | "warn" | "danger"; children: React.ReactNode }) {
+  return <div className={`help-note help-note--${kind}`}>{children}</div>;
+}
+
+function Cmd({ children }: { children: string }) {
+  const [copied, setCopied] = useState(false);
+  const text = children.trim();
+  return (
+    <div className="help-cmd">
+      <pre>
+        <code>{text}</code>
+      </pre>
+      <button
+        type="button"
+        className="help-cmd__copy"
+        onClick={async () => {
+          try {
+            await navigator.clipboard.writeText(text);
+            setCopied(true);
+            setTimeout(() => setCopied(false), 1500);
+          } catch {
+            /* navegador sem permissão de área de transferência: o texto continua selecionável */
+          }
+        }}
+      >
+        {copied ? "Copiado" : "Copiar"}
+      </button>
+    </div>
+  );
+}
+
+function Table({ head, rows }: { head: string[]; rows: React.ReactNode[][] }) {
+  return (
+    <div className="help-table-wrap">
+      <table className="help-table">
+        <thead>
+          <tr>
+            {head.map((h) => (
+              <th key={h}>{h}</th>
+            ))}
+          </tr>
+        </thead>
+        <tbody>
+          {rows.map((r, i) => (
+            <tr key={i}>
+              {r.map((c, j) => (
+                <td key={j}>{c}</td>
+              ))}
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
+const Btn = ({ children }: { children: React.ReactNode }) => <span className="help-kbd">{children}</span>;
+const C = ({ children }: { children: React.ReactNode }) => <code className="help-inline-code">{children}</code>;
+
+// ── Seções ───────────────────────────────────────────────────────────────
+
+export const HELP_GROUPS = ["Começo", "Telas e botões", "Robô", "Conceitos", "Instalação", "Problemas e avisos"] as const;
+
+export const HELP_SECTIONS: Array<HelpSection & { group: (typeof HELP_GROUPS)[number] }> = [
+  // ───────────────────────────── Começo ─────────────────────────────
+  {
+    id: "visao-geral",
+    group: "Começo",
+    title: "O que é o Trade Binance",
+    keywords: "inicio introducao sobre como funciona",
+    body: (
+      <>
+        <p>
+          O <strong>Trade Binance</strong> é um painel de análise do mercado de <strong>Futuros USDⓈ-M da Binance</strong> (Volume Profile e Order Flow) com um{" "}
+          <strong>robô de sinais e execução</strong>. Todos os números vêm de dados reais da Binance. Quando ainda não há dado suficiente, o
+          painel mostra <Btn>Sem dados</Btn> em vez de inventar um valor.
+        </p>
+        <p>O sistema tem três partes que trabalham juntas:</p>
+        <Defs
+          items={[
+            [
+              "Connector (Railway)",
+              "Programa que fica ligado 24h num servidor na Europa. Recebe cada negócio da Binance ao vivo, soma tudo em barras de 1 minuto, lê as velas, gera sinais e, se você permitir, envia ordens.",
+            ],
+            [
+              "Worker (Cloudflare)",
+              "O “cérebro de dados”. Guarda as barras de 1 minuto, sinais, padrões e configurações no banco D1, recalcula a análise a cada minuto e entrega tudo pronto para o painel.",
+            ],
+            ["Painel (Cloudflare Pages)", "Esta tela. Só mostra e permite ajustar a seleção de sinais. Não envia ordens sozinho."],
+          ]}
+        />
+        <p>
+          O fluxo é: <strong>Binance → Connector → Worker (banco) → Painel</strong>.
+        </p>
+        <Note>
+          Clique no <Btn>?</Btn> ao lado de qualquer título para abrir esta ajuda direto na explicação daquela parte.
+        </Note>
+      </>
+    ),
+  },
+  {
+    id: "primeiros-passos",
+    group: "Começo",
+    title: "Primeiros passos (resumo)",
+    keywords: "ordem roteiro checklist comecar",
+    body: (
+      <>
+        <ol>
+          <li>Instale Node.js 20+ e Git, e crie contas na Cloudflare, Railway e GitHub.</li>
+          <li>Extraia o zip e envie o projeto para o GitHub (seção “Subir para o GitHub”).</li>
+          <li>Crie o banco D1 e as senhas (seções “Banco de dados” e “Senhas”).</li>
+          <li>Publique o Worker e o Painel (seção “Deploy”).</li>
+          <li>Suba o Connector no Railway, região Europa, em modo papel.</li>
+          <li>
+            Acompanhe 1–2 semanas em <strong>papel</strong>, depois 4–8 semanas em <strong>testnet</strong>.
+          </li>
+          <li>Só então, se os resultados da testnet baterem com o histórico, use dinheiro real com valor pequeno.</li>
+        </ol>
+        <Note kind="warn">Nada deste sistema foi executado contra a Binance real durante o desenvolvimento. Os modos papel e testnet existem para você validar com segurança.</Note>
+      </>
+    ),
+  },
+
+  // ───────────────────────────── Telas e botões ─────────────────────────────
+  {
+    id: "barra-superior",
+    group: "Telas e botões",
+    title: "Barra superior (Nível 1)",
+    keywords: "topo preco status conexao bolinha cor confluence",
+    body: (
+      <>
+        <p>A faixa no topo resume o mercado agora.</p>
+        <Defs
+          items={[
+            [
+              "Bolinha colorida",
+              <>
+                Idade do último negócio recebido. <strong style={{ color: "var(--bullish)" }}>Verde “Ao vivo”</strong> = até 45 s;{" "}
+                <strong style={{ color: "var(--accent)" }}>amarelo “Desatualizado”</strong> = até 5 min (o connector atrasou);{" "}
+                <strong style={{ color: "var(--bearish)" }}>vermelho “Parado”</strong> = mais que isso ou sem dados. A idade é recalculada no seu
+                aparelho a cada 5 s — se o painel parar de receber respostas, o preço antigo fica apagado e a cor muda sozinha.
+              </>,
+            ],
+            ["BTCUSDT", "O ativo exibido (contrato perpétuo BTC contra USDT)."],
+            ["Preço", "Último preço negociado. Atualiza a cada ~15 s (o connector envia os dados agrupados a cada 15 s)."],
+            [
+              "Contexto",
+              "Alta, Baixa ou Neutro, conforme o Confluence Score. É uma leitura do momento, não uma ordem de compra ou venda. Com a etiqueta “antigo”, a análise não pôde ser atualizada e o valor é da última vez que deu certo.",
+            ],
+            [
+              "Confluence Score",
+              "Nota de −10 a +10 que soma fatores medidos (estrutura, delta, imbalance etc.) com pesos fixos, no último minuto FECHADO. É recalculada uma vez por minuto. NÃO é chance de acerto.",
+            ],
+            [
+              <Btn key="q">?</Btn>,
+              "Os botões redondos de interrogação ao lado de um nome abrem uma explicação curta. Clique de novo, fora do balão ou aperte Esc para fechar.",
+            ],
+            [<Btn key="a">Ajuda</Btn>, "Abre esta central de ajuda."],
+          ]}
+        />
+      </>
+    ),
+  },
+  {
+    id: "cartoes",
+    group: "Telas e botões",
+    title: "Cartões de contexto (Nível 2)",
+    keywords: "poc vah val delta volume imbalance estrutura cartao",
+    body: (
+      <>
+        <p>Os cartões logo abaixo da barra mostram o “mapa” do preço na última hora:</p>
+        <Defs
+          items={[
+            ["POC", "Preço onde mais se negociou. Costuma funcionar como ímã ou como suporte/resistência."],
+            ["VAH", "Topo da área de valor (faixa com ~70% do volume)."],
+            ["VAL", "Fundo da área de valor."],
+            [
+              "Delta",
+              <>
+                Compras agressivas menos vendas agressivas no último MINUTO FECHADO (o minuto em andamento tem volume parcial e enganaria).{" "}
+                <span style={{ color: "var(--bullish)" }}>Verde</span> = predominância compradora; <span style={{ color: "var(--bearish)" }}>vermelho</span> = vendedora.
+              </>,
+            ],
+            ["Volume (1 min)", "Quantidade negociada no último minuto fechado (em BTC)."],
+            [
+              "Imbalance",
+              "“Compradores dominam” ou “Vendedores dominam” quando um lado domina fortemente alguma faixa de preço; “Equilibrado” quando não. Sozinho, não é sinal.",
+            ],
+            ["Estrutura", "Alta (topos e fundos subindo), Baixa (descendo) ou Neutro."],
+          ]}
+        />
+        <p>
+          Um cartão com <Btn>Sem dados</Btn> significa que ainda não há negócios suficientes. Some sozinho alguns minutos depois de o connector ser
+          ligado. Toque no <Btn>?</Btn> de cada cartão para a explicação curta.
+        </p>
+      </>
+    ),
+  },
+  {
+    id: "alerta-critico",
+    group: "Telas e botões",
+    title: "Faixa vermelha de alerta crítico",
+    keywords: "erro vermelho atencao banner aviso",
+    body: (
+      <>
+        <p>
+          Aparece no topo quando o robô registrou um problema grave nas últimas 24h (por exemplo: stop de proteção não confirmado, posição
+          encontrada sem dono, chave recusada). Mostra até 3 alertas com hora, ativo e mensagem. O robô continua tentando resolver sozinho (veja
+          “Vigilância de posições”), mas confira na Binance.
+        </p>
+        <Note kind="danger">
+          Se ela aparecer com o robô em testnet ou real: abra a Binance e confira se há posição aberta sem stop. Em caso de dúvida, ative o freio de
+          emergência (<C>BOT_KILL_SWITCH=true</C> no Railway) e me envie a mensagem do alerta.
+        </Note>
+      </>
+    ),
+  },
+  {
+    id: "secoes",
+    group: "Telas e botões",
+    title: "Seções recolhíveis (Nível 3)",
+    keywords: "acordeao abrir fechar mais menos",
+    body: (
+      <>
+        <p>
+          Abaixo dos cartões ficam as seções detalhadas. Clique no título (ou no <Btn>+</Btn>) para abrir e no <Btn>−</Btn> para fechar. O{" "}
+          <Btn>?</Btn> de cada título abre a ajuda daquela seção. Fechar uma seção não apaga o que você digitou nela. Se uma parte do painel falhar,
+          só ela mostra o erro (com o botão <Btn>Tentar de novo</Btn>) — o resto continua funcionando.
+        </p>
+        <Defs
+          items={[
+            ["Padrões de vela e sinais de entrada", "Sinais da memória de padrões (aberta por padrão)."],
+            ["Editar robô", "Onde você ajusta perfis, acerto mínimo, indicadores e estratégias."],
+            ["Robô e sinais", "Modo atual, estratégias aprovadas, sinais, operações e motivos de não-entrada."],
+            ["Volume Profile", "Tabela dos níveis de preço com mais volume."],
+            ["Order Flow (minuto a minuto)", "Últimos minutos fechados com delta e delta acumulado."],
+            ["Eventos", "Absorção, exaustão, BOS e CHOCH detectados."],
+            ["Backtesting", "Mede o que aconteceu depois dos sinais já gravados."],
+            ["Como isso é calculado", "Explicação técnica de cada número."],
+          ]}
+        />
+      </>
+    ),
+  },
+  {
+    id: "padroes",
+    group: "Telas e botões",
+    title: "Padrões de vela e sinais de entrada",
+    keywords: "memoria sinal compra venda cartao calibracao walk-forward padroes salvos 15m 1h",
+    body: (
+      <>
+        <p>
+          A <strong>memória de padrões</strong> anota cada padrão de vela (e cada sinal das estratégias) que aparece num candle fechado, junto com o
+          contexto dos indicadores, e mede o que o preço fez depois. Quando o mesmo padrão volta no mesmo contexto e o histórico dele passa no filtro,
+          sai um <strong>sinal de entrada</strong>.
+        </p>
+
+        <h4>Bloco “Sinais de entrada”</h4>
+        <p>Cada cartão verde (compra) ou vermelho (venda) mostra:</p>
+        <Defs
+          items={[
+            ["SINAL DE COMPRA/VENDA · ativo · tempo gráfico", "Direção, ativo e tempo do candle (ex.: 15m)."],
+            ["Nome do padrão", "Ex.: “Martelo”, “Engolfo de alta” ou o nome da estratégia."],
+            ["Acerto histórico X% (n=Y)", "Em Y vezes que esse padrão apareceu neste contexto, X% chegaram ao alvo antes do stop."],
+            ["mínimo provável", "Estimativa pessimista do acerto real, levando em conta o tamanho da amostra. É ela que precisa ficar acima do empate."],
+            ["empate", "Acerto necessário só para não perder dinheiro com esse alvo, já contando custos."],
+            ["resultado médio", "Ganho médio por operação em R (veja “Glossário”). Precisa ser positivo."],
+            ["ref · stop · alvo", "Preço de referência de entrada, onde fica o stop e onde fica o alvo; entre parênteses, o alvo em R."],
+            [
+              "Linha final",
+              "“O robô tentou entrar” (laranja) quando ele vai operar, ou “Só sinal — motivo” quando apenas avisa (ex.: opção de operar desligada).",
+            ],
+          ]}
+        />
+
+        <h4>Bloco “Padrões vistos nos últimos fechamentos”</h4>
+        <p>
+          Lista os padrões detectados nos candles mais recentes, mesmo os que não viraram sinal. Cada linha diz o acerto e a amostra, e termina com{" "}
+          <strong>SINAL</strong> ou com o motivo da recusa — por exemplo “amostra 8 &lt; 20”, “acerto 62% &lt; 70%”, “confiança baixa” ou “resultado médio ≤ 0
+          após custos”.
+        </p>
+
+        <h4>Bloco “Calibração”</h4>
+        <p>
+          Simulação honesta (walk-forward): em cada momento do passado, a memória só sabia o que já tinha acontecido até ali. Mostra quanto cada nível
+          de acerto mínimo “custa” em número de entradas.
+        </p>
+        <Table
+          head={["Coluna", "O que significa"]}
+          rows={[
+            ["Perfil", "Equilibrado ou Alta taxa de acerto."],
+            ["Acerto mín.", "O filtro testado (ex.: 60%, 70%, 80%). A linha destacada é a sua configuração atual."],
+            ["Entradas/semana", "Quantos sinais por semana esse filtro teria dado."],
+            ["Acerto realizado", "O que de fato aconteceu depois das entradas (com a amostra n)."],
+            ["Prometido", "O acerto que o histórico mostrava na hora de cada entrada. Se ficar muito acima do realizado, o padrão era sorte."],
+            ["E[R]", "Resultado médio por operação, em R. Verde = positivo."],
+          ]}
+        />
+        <p>Abaixo da tabela, cada perfil diz “liberado para operar” ou o motivo de não estar liberado.</p>
+
+        <h4>Bloco “Padrões salvos”</h4>
+        <p>
+          Os botões <Btn>15m</Btn> <Btn>1h</Btn> trocam o tempo gráfico exibido. A tabela lista cada combinação padrão + contexto já vista:
+        </p>
+        <Table
+          head={["Coluna", "O que significa"]}
+          rows={[
+            ["Padrão", "Nome do padrão; ↑ = compra, ↓ = venda."],
+            ["Contexto", "Faixas dos indicadores naquele momento (ex.: alta · neutro · alto)."],
+            ["n", "Quantas vezes já aconteceu."],
+            ["Acerto", "Porcentagem que atingiu o alvo antes do stop."],
+            ["Mín. provável", "Acerto pessimista considerando a amostra."],
+            ["Empate", "Acerto necessário para empatar com esse alvo."],
+            ["E[R]", "Resultado médio por operação, depois dos custos."],
+            ["Situação", "“dá sinal” ou o motivo da recusa."],
+          ]}
+        />
+      </>
+    ),
+  },
+  {
+    id: "editor",
+    group: "Telas e botões",
+    title: "Editar robô",
+    keywords: "configuracao perfil acerto minimo amostra alvo indicadores estrategias salvar descartar senha admin_token",
+    body: (
+      <>
+        <p>
+          Aqui você muda <strong>como o robô escolhe os sinais</strong>. Modo (papel/testnet/real), risco por operação, alavancagem e chaves da
+          Binance <strong>não</strong> aparecem aqui de propósito: ficam só no Railway, para que esta senha nunca baste para arriscar mais dinheiro.
+        </p>
+
+        <h4>Memória de padrões (3 caixas de seleção)</h4>
+        <Defs
+          items={[
+            ["Gerar sinais de entrada…", "Liga ou desliga os sinais da memória. Desligado, ela continua aprendendo, mas não avisa."],
+            [
+              "O robô também opera esses sinais",
+              <>
+                Além de avisar, o robô envia a ordem (passando pelas travas de risco). Em testnet e real também exige{" "}
+                <C>PATTERN_TRADING_ALLOWED=true</C> no Railway — as duas chaves precisam estar ligadas.
+              </>,
+            ],
+            ["Aprender também com os sinais das estratégias", "Inclui na memória os sinais das 5 estratégias clássicas, além dos padrões de vela."],
+          ]}
+        />
+
+        <h4>Perfil ativo</h4>
+        <p>Escolha um dos dois com o botão redondo. Cada perfil tem 3 campos:</p>
+        <Defs
+          items={[
+            ["Equilibrado", "Alvo padrão de 1R: ganha o mesmo que arrisca. Busca lucro médio positivo com bom acerto."],
+            ["Alta taxa de acerto", "Alvo padrão de 0,75R: alvo mais curto, acerta mais vezes, mas cada erro custa mais que cada acerto."],
+            ["Alvo (R)", "Distância do alvo em múltiplos do stop (0,5 a 5). Alvo menor = mais acertos, ganhos menores."],
+            ["Acerto mínimo (%)", "Só dá sinal se o histórico do padrão tiver pelo menos esse acerto (30 a 99; padrão 70)."],
+            ["Amostra mínima", "Quantas repetições o padrão precisa ter antes de ser considerado (10 a 500; padrão 30)."],
+          ]}
+        />
+        <p>
+          Os campos aceitam ser apagados e redigitados; valor inválido fica com borda vermelha e uma mensagem embaixo, e o botão Salvar só libera
+          quando tudo estiver certo. O texto abaixo dos campos mostra o <strong>empate</strong> calculado pelo Worker com os stops REAIS já
+          registrados (taxas e slippage incluídos). Se aparecer em vermelho “Seu acerto mínimo está abaixo do empate”, aumente o acerto mínimo.
+        </p>
+        <p>Referência (taxa taker + slippage):</p>
+        <Table
+          head={["Alvo", "Empate com stop de 0,6%", "Com stop de 1%"]}
+          rows={[
+            ["0,75R", "≈ 72%", "≈ 66%"],
+            ["1R", "≈ 63%", "≈ 58%"],
+            ["1,5R", "≈ 52%", "≈ 48%"],
+            ["2R", "≈ 44%", "≈ 41%"],
+          ]}
+        />
+        <Note kind="warn">
+          Por isso o antigo alvo de 0,5R saiu: com stop curto, as taxas comiam até 0,4R por operação e era preciso acertar ~90% só para empatar.
+        </Note>
+
+        <h4>Indicadores do contexto (até 4)</h4>
+        <p>
+          Definem o que conta como “mesmo contexto”. Cada indicador a mais deixa o padrão mais específico, mas divide a amostra: menos repetições, menos
+          sinais. Padrão de fábrica: Tendência e Volatilidade (menos divisões = amostras maiores e estatística mais confiável).
+        </p>
+        <Defs
+          items={[
+            ["Tendência (EMA20 × EMA50)", "alta, baixa ou lateral (médias alinhadas e preço do mesmo lado)."],
+            ["RSI 14", "sobrevendido (<30), fraco (30–45), neutro (45–55), forte (55–70), sobrecomprado (>70)."],
+            ["Volatilidade (ATR%)", "baixa, normal ou alta, comparada aos 100 candles anteriores."],
+            ["Volume vs. média", "baixo (<0,7× a média de 20), normal ou alto (>1,5×)."],
+            ["Posição no range de 20 candles", "fundo (20% inferiores), meio ou topo (20% superiores)."],
+            ["Funding", "negativo, normal ou alto (taxa paga entre comprados e vendidos)."],
+          ]}
+        />
+
+        <h4>Estratégias clássicas ligadas</h4>
+        <Defs
+          items={[
+            ["Rompimento de range", "Preço sai de uma consolidação com volume."],
+            ["Varredura de liquidez", "Falso rompimento de um nível-chave que volta para dentro."],
+            ["Funding extremo", "Funding muito alto ou baixo com confirmação de preço contrária à multidão."],
+            ["Reversão por capitulação", "Sequência forte de candles na mesma direção seguida de reação."],
+            ["Compressão de volatilidade", "Rompimento depois de um período de volatilidade muito baixa."],
+          ]}
+        />
+
+        <h4>Pré-visualização e botões</h4>
+        <Defs
+          items={[
+            ["Pré-visualização (15m)", "Mostra, antes de salvar, quantos padrões passariam com os ajustes atuais (espera você parar de digitar)."],
+            [
+              "Senha de administrador (ADMIN_TOKEN)",
+              "Digite a senha criada no Worker. Ela fica só na memória desta aba e nunca é gravada no navegador.",
+            ],
+            [<Btn key="s">Salvar configurações</Btn>, "Fica ativo quando há mudança, os campos estão válidos e a senha foi digitada (Enter também salva). Desativado, mostra embaixo o motivo. O robô aplica em até 1 minuto."],
+            [<Btn key="d">Descartar</Btn>, "Aparece quando há mudança não salva; volta ao que está gravado."],
+            ["Mensagem verde", "“Salvo.” — deu certo."],
+            ["Mensagem vermelha", "Lista o que está errado (senha incorreta, sem conexão, valor fora do limite etc.). Nada é salvo pela metade e o botão nunca fica preso em “Salvando…”."],
+            ["“edição desligada no Worker”", "O Worker não tem ADMIN_TOKEN (ou ele é igual ao INGEST_TOKEN). Veja a seção “Senhas”."],
+          ]}
+        />
+      </>
+    ),
+  },
+  {
+    id: "robo-sinais",
+    group: "Telas e botões",
+    title: "Robô e sinais",
+    keywords: "modo papel testnet real elegibilidade operacoes posicao rejeicao porque nao entrou",
+    body: (
+      <>
+        <Defs
+          items={[
+            [
+              "Modo",
+              <>
+                <strong>PAPEL</strong> (simulado, nenhuma ordem), <strong style={{ color: "var(--accent)" }}>TESTNET</strong> (dinheiro de teste) ou{" "}
+                <strong style={{ color: "var(--bearish)" }}>REAL</strong> (dinheiro real, em vermelho).
+              </>,
+            ],
+            ["iniciado em / posição aberta", "Quando o robô ligou e se há posição aberta agora."],
+          ]}
+        />
+        <h4>Elegibilidade (backtest com dados reais)</h4>
+        <p>
+          Ao iniciar e a cada 24h, o robô testa cada estratégia no histórico. Só opera combinações aprovadas na parte final do período (validação): ≥ 30
+          operações, profit factor ≥ 1,10, resultado positivo nas duas metades e limite inferior de confiança acima de zero.
+        </p>
+        <Table
+          head={["Coluna", "O que significa"]}
+          rows={[
+            ["Ativo · TF", "Ativo e tempo gráfico."],
+            ["Estratégia", "Nome da estratégia testada."],
+            ["Validação n", "Operações no período de validação."],
+            ["Acerto", "Porcentagem de operações vencedoras."],
+            ["PF", "Profit factor: total ganho ÷ total perdido. Acima de 1 = lucrou."],
+            ["E[R]", "Resultado médio por operação, em R."],
+            ["E[R] mín. 90%", "Estimativa pessimista do E[R]. Acima de zero = improvável que seja só sorte."],
+            ["Situação", "“Liberada” (verde) ou o motivo da reprovação."],
+          ]}
+        />
+        <h4>Sinais recentes, Operações e “Por que o robô não entrou”</h4>
+        <Defs
+          items={[
+            ["Sinais recentes", "Sinais das estratégias com ref/stop/alvo e se eram elegíveis (só elegíveis são operados)."],
+            ["Operações", "Entradas e saídas com resultado em USDT e em R (verde = ganho, vermelho = perda)."],
+            [
+              "Por que o robô não entrou",
+              "Motivos de recusa: limite de operações do dia, pausa após perda, perda diária atingida, já há posição aberta, freio de emergência etc.",
+            ],
+          ]}
+        />
+      </>
+    ),
+  },
+  {
+    id: "volume-profile",
+    group: "Telas e botões",
+    title: "Volume Profile, Order Flow e Eventos",
+    keywords: "tabela niveis buy sell close delta acumulado absorption exhaustion bos choch",
+    body: (
+      <>
+        <h4>Volume Profile</h4>
+        <p>
+          As 8 faixas de preço com mais volume na última hora. <strong>Compra</strong> (verde) = compras agressivas; <strong>Venda</strong> (vermelho) =
+          vendas agressivas. A linha de cima mostra quantos negócios reais entraram e o POC/VAH/VAL.
+        </p>
+        <h4>Order Flow (minuto a minuto)</h4>
+        <p>
+          Últimos 8 minutos fechados, do mais novo para o mais antigo: horário, fechamento, Delta do minuto e Delta acumulado. Delta acumulado
+          subindo com preço subindo = movimento sustentado por compradores.
+        </p>
+        <h4>Eventos</h4>
+        <Defs
+          items={[
+            ["Possível absorção (compradora/vendedora)", "Hipótese: muita agressão de um lado sem o preço andar — o outro lado pode estar absorvendo."],
+            ["Possível exaustão (da alta/da baixa)", "Hipótese: movimento forte que está perdendo força minuto a minuto."],
+            ["BOS", "Rompimento de estrutura que confirma a direção atual."],
+            ["CHOCH", "Primeiro sinal de possível mudança de direção."],
+          ]}
+        />
+        <p>“Nenhum evento” é uma leitura válida: as condições simplesmente não aconteceram.</p>
+      </>
+    ),
+  },
+  {
+    id: "backtest",
+    group: "Telas e botões",
+    title: "Backtesting (botão Calcular)",
+    keywords: "calcular backtest horizonte win rate retorno medio profit factor 24h",
+    body: (
+      <>
+        <p>
+          O botão <Btn>Calcular backtest (últimas 24h de sinais)</Btn> mede o que o preço fez depois de cada Confluence Score gravado nas últimas 24
+          horas. O Worker grava esses sinais sozinho, uma vez por minuto, sempre com a mesma configuração — não depende de alguém estar com o painel
+          aberto. Os retornos já descontam 0,14% de custos, e sinais que se sobrepõem a um anterior não contam de novo.
+        </p>
+        <Table
+          head={["Coluna", "O que significa"]}
+          rows={[
+            ["Horizonte", "Quantos minutos depois do sinal o resultado foi medido."],
+            ["Amostra", "Quantos sinais independentes puderam ser avaliados."],
+            ["Win Rate", "Porcentagem com resultado positivo DEPOIS dos custos (com n ao lado)."],
+            ["Retorno médio (líquido)", "Variação média do preço depois do sinal, já descontados os custos."],
+            ["Profit Factor", "Soma dos ganhos ÷ soma das perdas. “∞ (sem perdas)” quando nenhuma operação perdeu."],
+          ]}
+        />
+        <Note>Este backtest é sobre o Confluence Score. O backtest do robô (estratégias) aparece em “Robô e sinais → Elegibilidade”.</Note>
+      </>
+    ),
+  },
+
+  // ───────────────────────────── Robô ─────────────────────────────
+  {
+    id: "modos",
+    group: "Robô",
+    title: "Modos: papel, testnet e real",
+    keywords: "paper testnet live dinheiro real simulado trading_mode live_trading_confirm",
+    body: (
+      <>
+        <Table
+          head={["Modo", "O que acontece", "Quando usar"]}
+          rows={[
+            [<C key="p">paper</C>, "Preços reais, nenhuma ordem enviada. Resultado simulado.", "Sempre primeiro (1–2 semanas)."],
+            [<C key="t">testnet</C>, "Ordens reais na Binance de teste, com dinheiro fictício.", "Depois do papel (4–8 semanas)."],
+            [<C key="l">live</C>, "Ordens reais com dinheiro real.", "Só se a testnet confirmar o histórico."],
+          ]}
+        />
+        <p>
+          O modo é escolhido pela variável <C>TRADING_MODE</C> no Railway. Para o modo real também é obrigatório{" "}
+          <C>LIVE_TRADING_CONFIRM=EU_ENTENDO_QUE_E_DINHEIRO_REAL</C>.
+        </p>
+      </>
+    ),
+  },
+  {
+    id: "travas",
+    group: "Robô",
+    title: "Travas de risco e freio de emergência",
+    keywords: "risco alavancagem perda diaria kill switch parar desligar cooldown limite",
+    body: (
+      <>
+        <p>Ficam só no Railway (variáveis do connector). O painel não consegue alterá-las.</p>
+        <Table
+          head={["Variável", "Padrão", "Limite máximo", "O que faz"]}
+          rows={[
+            [<C key="1">RISK_PER_TRADE_PCT</C>, "0,5%", "2%", "Quanto do saldo pode ser perdido se o stop for atingido."],
+            [<C key="2">MAX_LEVERAGE</C>, "3×", "10×", "Alavancagem máxima."],
+            [<C key="3">MAX_DAILY_LOSS_PCT</C>, "2%", "10%", "Ao perder isso no dia, o robô para até 00:00 UTC (21h em Brasília)."],
+            [<C key="4">MAX_OPEN_POSITIONS</C>, "1", "—", "Posições abertas ao mesmo tempo."],
+            [<C key="5">MAX_TRADES_PER_DAY</C>, "6", "—", "Operações por dia."],
+            [<C key="6">COOLDOWN_AFTER_LOSS_MINUTES</C>, "60", "—", "Pausa depois de uma perda."],
+            [<C key="7">BOT_KILL_SWITCH</C>, "false", "—", "true = bloqueia entradas novas imediatamente."],
+          ]}
+        />
+        <Note kind="warn">
+          <strong>Freio de emergência:</strong> no Railway, mude <C>BOT_KILL_SWITCH</C> para <C>true</C>. O robô para de abrir entradas. Stops e alvos já
+          colocados continuam valendo na Binance. Para fechar uma posição na hora, feche direto no app da Binance.
+        </Note>
+        <p>
+          Toda entrada recebe o stop de proteção imediatamente na Binance (ordem condicional com preço de marcação). Se o stop não puder ser colocado,
+          o robô fecha a posição e gera alerta crítico. Se a rede cair no meio, a posição entra em <strong>vigilância</strong> (próxima seção).
+        </p>
+      </>
+    ),
+  },
+  {
+    id: "vigilancia",
+    group: "Robô",
+    title: "Vigilância de posições (proteção contra falhas)",
+    keywords: "guardiao stop sumiu rede caiu reinicio orphan posicao sem dono emergencia",
+    body: (
+      <>
+        <p>
+          Regra de ouro: <strong>nenhuma posição pode ficar sem stop</strong>. Sempre que o robô não tem certeza do estado de um símbolo, ele o coloca
+          em vigilância e, a cada ciclo (~20 s):
+        </p>
+        <ol>
+          <li>lê a posição real na Binance;</li>
+          <li>
+            se houver posição sem stop, coloca o stop (o original da operação ou, para posição de origem desconhecida, um stop de emergência a{" "}
+            <C>ORPHAN_STOP_PCT</C> — padrão 2% — da entrada);
+          </li>
+          <li>
+            se o stop for impossível (preço já passou do gatilho) numa operação do <strong>próprio robô</strong>, fecha a mercado; numa posição
+            aberta por você, o robô <strong>nunca</strong> fecha — dá alerta crítico para você agir;
+          </li>
+          <li>se a posição for do próprio robô (reconhecida pelos ids das ordens), volta a ser gerenciada normalmente, inclusive após reinício;</li>
+          <li>só libera o símbolo depois de confirmar 3 vezes seguidas que ele está zerado e sem ordens pendentes, e contabiliza o resultado real.</li>
+        </ol>
+        <Table
+          head={["Situação", "O que o robô faz"]}
+          rows={[
+            ["Internet caiu logo após a entrada", "Vigia, coloca o stop quando a conexão volta e assume a posição."],
+            ["Binance demorou a mostrar a posição", "Não cancela o stop; confirma nos ciclos seguintes."],
+            ["Robô reiniciado com posição aberta", "Reconhece a própria posição pelos ids e continua gerenciando."],
+            ["Posição aberta por você no app", "Garante um stop, conta no limite de posições e bloqueia o símbolo até ela fechar."],
+            ["Stop editado por você no app", "Aceita como proteção (não duplica)."],
+            ["Alvo não colocado na entrada", "Tenta de novo a cada ciclo."],
+          ]}
+        />
+        <Note kind="warn">Ao desligar ou atualizar o connector, o robô espera o ciclo em andamento terminar — nunca para entre a ordem e o stop.</Note>
+      </>
+    ),
+  },
+  {
+    id: "memoria-como",
+    group: "Robô",
+    title: "Como a memória de padrões aprende",
+    keywords: "aprender historico repetir wilson confianca filtro amostra 70 90",
+    body: (
+      <>
+        <ol>
+          <li>
+            Ao iniciar, baixa <strong>180 dias</strong> de velas reais (<C>PATTERN_HISTORY_DAYS</C>, de 30 a 365) e mede cada padrão que já aconteceu.
+          </li>
+          <li>
+            A cada candle fechado, detecta os padrões novos e grava a ocorrência com o contexto dos indicadores. O stop fica além do extremo do padrão e
+            a no mínimo 1,2 ATR ou 0,6% do preço (o que for maior) — para as taxas não dominarem. O mesmo padrão repetido a menos de 3 candles não vira
+            nova amostra.
+          </li>
+          <li>
+            Depois que a operação hipotética termina, grava o resultado real (até onde o preço foi antes do stop). Só conta como acerto se o alvo foi
+            atingido <strong>e</strong> o resultado depois das taxas foi positivo.
+          </li>
+          <li>
+            Quando um padrão se repete, só dá sinal se passar em <strong>quatro testes</strong>:
+            <ul>
+              <li>amostra ≥ amostra mínima;</li>
+              <li>acerto ≥ acerto mínimo;</li>
+              <li>
+                mínimo provável (Wilson, 95%) da taxa <strong>ajustada</strong> acima do empate — a taxa ajustada puxa o acerto da combinação para a
+                média do mesmo padrão em todos os contextos, desfazendo a “sorte” de escolher a melhor entre centenas de combinações;
+              </li>
+              <li>resultado médio positivo depois dos custos.</li>
+            </ul>
+          </li>
+          <li>
+            Para o robô <strong>operar</strong> esses sinais, o walk-forward (simulação que só usa o passado) precisa aprovar o par hoje <em>e</em> também
+            “7 e 14 dias atrás” — aprovação estável, não um momento de sorte. Sem isso, o sinal aparece com a etiqueta “não validado”.
+          </li>
+        </ol>
+        <Note>
+          Como o resultado guardado é “até onde o preço foi antes do stop”, o mesmo histórico responde a qualquer alvo: mudar o alvo no painel
+          recalcula tudo na hora, sem esperar novos dados.
+        </Note>
+      </>
+    ),
+  },
+
+  // ───────────────────────────── Conceitos ─────────────────────────────
+  {
+    id: "glossario",
+    group: "Conceitos",
+    title: "Glossário",
+    keywords: "o que e significado termo r expectancia wilson empate profit factor funding atr ema rsi stop alvo",
+    body: (
+      <Defs
+        items={[
+          ["R", "Unidade de risco: a distância até o stop. Ganhar 1R = ganhar o mesmo que se arriscou; perder 1R = stop atingido."],
+          ["E[R] / resultado médio", "Quanto cada operação rende em média, em R, já descontando custos. Positivo = sistema lucrativo na amostra."],
+          ["Acerto / Win rate", "Porcentagem de operações que atingiram o alvo antes do stop COM resultado positivo depois das taxas."],
+          ["Acerto ajustado", "Acerto da combinação puxado para a média do mesmo padrão (20 ocorrências “fictícias” na média). Mais honesto que o observado."],
+          ["n / amostra", "Quantas vezes algo aconteceu. Acerto com n pequeno quase sempre é sorte."],
+          ["Mínimo provável (Wilson 95%)", "Versão pessimista do acerto. 7 acertos em 10 (70%) dá um mínimo provável de ~44%; com 70 em 100, perto de 62%."],
+          ["Empate", "Acerto necessário para não ganhar nem perder com determinado alvo, já com custos (taxas ≈ 0,14% do preço ÷ distância do stop)."],
+          ["Profit factor (PF)", "Total ganho ÷ total perdido. 1,10 = ganhou 10% a mais do que perdeu."],
+          ["Walk-forward", "Teste em que o sistema só usa o passado para decidir cada momento — simula o uso real."],
+          ["Stop", "Ordem que encerra a operação com perda limitada."],
+          ["Alvo", "Preço onde a operação é encerrada com lucro."],
+          ["Funding", "Taxa paga periodicamente (no BTCUSDT, a cada 8h) entre comprados e vendidos nos perpétuos. Muito alta = mercado muito comprado."],
+          ["ATR", "Amplitude média dos candles; mede volatilidade."],
+          ["EMA20 / EMA50", "Médias móveis exponenciais de 20 e 50 candles."],
+          ["RSI", "Índice de força relativa (0–100). Abaixo de 30 = sobrevendido; acima de 70 = sobrecomprado."],
+          ["Alavancagem", "Multiplica o tamanho da posição. Não muda o risco por operação (definido pelo stop), mas aproxima a liquidação."],
+          ["Perpétuo USDⓈ-M", "Contrato futuro sem vencimento, com margem e resultado em USDT."],
+          ["Slippage", "Diferença entre o preço esperado e o executado."],
+          ["One-way Mode", "Modo da Binance com uma única posição por ativo (comprado OU vendido). O robô exige este modo."],
+        ]}
+      />
+    ),
+  },
+  {
+    id: "padroes-vela",
+    group: "Conceitos",
+    title: "Os 13 padrões de vela",
+    keywords: "martelo engolfo doji estrela soldados corvos marubozu inside outside candlestick",
+    body: (
+      <>
+        <p>
+          As regras são fixas e escritas no código. O candle principal precisa ter amplitude de pelo menos 30% do ATR (velas minúsculas são ignoradas).
+          A direção indicada é a leitura tradicional — se ela funciona neste mercado, quem decide é a memória, com dados reais.
+        </p>
+        <Table
+          head={["Padrão", "Velas", "Leitura tradicional"]}
+          rows={[
+            ["Estrela da manhã", "3", "Queda, vela pequena, alta forte → possível reversão de alta."],
+            ["Estrela da tarde", "3", "Alta, vela pequena, queda forte → possível reversão de baixa."],
+            ["Três soldados brancos", "3", "Três altas seguidas e firmes → continuação de alta."],
+            ["Três corvos negros", "3", "Três quedas seguidas e firmes → continuação de baixa."],
+            ["Engolfo de alta", "2", "Vela de alta que cobre todo o corpo da anterior de baixa."],
+            ["Engolfo de baixa", "2", "Vela de baixa que cobre todo o corpo da anterior de alta."],
+            ["Outside bar", "2", "Vela que supera máxima e mínima da anterior; direção pelo fechamento."],
+            ["Inside bar", "2", "Vela inteira dentro da anterior → indecisão (testada nas duas direções)."],
+            ["Martelo", "1", "Pavio inferior longo, corpo no topo → rejeição de queda."],
+            ["Estrela cadente", "1", "Pavio superior longo, corpo embaixo → rejeição de alta."],
+            ["Marubozu de alta", "1", "Corpo grande de alta quase sem pavios → força compradora."],
+            ["Marubozu de baixa", "1", "Corpo grande de baixa quase sem pavios → força vendedora."],
+            ["Doji", "1", "Abertura ≈ fechamento → indecisão (testado nas duas direções)."],
+          ]}
+        />
+        <p>Para cada direção, só o padrão mais específico do candle é contado (3 velas &gt; 2 velas &gt; 1 vela), para não contar a mesma vela duas vezes.</p>
+      </>
+    ),
+  },
+  {
+    id: "mercado",
+    group: "Conceitos",
+    title: "Qual mercado operar",
+    keywords: "melhor ativo produto btc eth spot futuros altcoin memecoin escolher",
+    body: (
+      <>
+        <p>
+          <strong>Recomendado: Futuros perpétuos USDⓈ-M, começando só com BTCUSDT</strong> (depois, se quiser, ETHUSDT).
+        </p>
+        <ul>
+          <li>
+            <strong>Liquidez</strong> é o que mais importa para um robô: spread baixo e pouco slippage fazem o stop e o alvo executarem perto do planejado.
+          </li>
+          <li>
+            <strong>Menos manipulação</strong> que altcoins pequenas e memecoins, que têm pavios falsos, funding instável e “caça a stops”.
+          </li>
+          <li>O sistema foi construído e calibrado para perpétuos USDⓈ-M.</li>
+        </ul>
+        <p>
+          <strong>Tempos gráficos:</strong> 15m e 1h (padrão). Candles maiores têm menos ruído e menos custo proporcional por operação.
+        </p>
+        <p>
+          <strong>Spot</strong> é mais seguro (sem alavancagem e sem liquidação), mas só permite comprar e não é suportado por esta versão.
+        </p>
+        <Note kind="warn">Nenhum ativo garante resultado. A maioria das pessoas que opera com robôs no varejo perde dinheiro.</Note>
+      </>
+    ),
+  },
+  {
+    id: "tempo",
+    group: "Conceitos",
+    title: "Quanto tempo até confiar nos sinais",
+    keywords: "tempo aprender quanto dias semanas meses assertividade 90 porcento esperar",
+    body: (
+      <>
+        <p>
+          <strong>Para formar a memória: nenhuma espera.</strong> Ao ligar, o robô já baixa 180 dias de velas reais e calcula o histórico de cada padrão.
+        </p>
+        <p>
+          <strong>Para confiar no resultado: semanas.</strong>
+        </p>
+        <ul>
+          <li>Cada indicador divide a amostra. Muitas combinações não chegam a 30 repetições e ficam de fora — de propósito.</li>
+          <li>
+            Use 6 a 12 meses de histórico (<C>PATTERN_HISTORY_DAYS=365</C>) para pegar mercado de alta, de baixa e lateral.
+          </li>
+          <li>
+            Deixe <strong>4 a 8 semanas em papel/testnet</strong> e, idealmente, junte 100+ sinais antes de avaliar a taxa de acerto.
+          </li>
+          <li>O mercado muda: o robô refaz o backtest a cada 24h, mas isso reduz o risco, não elimina.</li>
+        </ul>
+        <Table
+          head={["Fase", "Duração", "O que conferir"]}
+          rows={[
+            ["Papel", "1–2 semanas", "Dados chegando, sinais aparecendo."],
+            ["Testnet", "4–8 semanas", "Stop e alvo colocados; acerto real × histórico."],
+            ["Real (sub-conta)", "Só se a testnet confirmar", "Risco ≤ 0,5% por operação."],
+          ]}
+        />
+        <Note>
+          Sobre “90% de acerto”: com alvo curto é possível acertar muito, mas cada erro custa 1R e apaga vários acertos — e as taxas sobem o empate.
+          Por isso o sistema exige resultado médio positivo e aprovação estável, não só acerto alto. A auditoria simulou 40 mercados sem vantagem
+          real: o filtro novo aprovou 0 (o antigo aprovava ~30%). O lado bom: quando aprovar, é mais provável que seja real. O lado ruim: pode passar
+          semanas sem operar — isso é esperado. Se na testnet o acerto ficar bem abaixo do histórico, aumente o acerto mínimo e a amostra mínima.
+        </Note>
+      </>
+    ),
+  },
+
+  // ───────────────────────────── Instalação ─────────────────────────────
+  {
+    id: "requisitos",
+    group: "Instalação",
+    title: "1. Requisitos e extração do zip",
+    keywords: "instalar node git extrair zip pasta powershell windows",
+    body: (
+      <>
+        <ul>
+          <li>Contas: GitHub, Cloudflare, Railway (entre com o GitHub) e Binance.</li>
+          <li>
+            Programas: <strong>Node.js 20+ (LTS)</strong> em nodejs.org e <strong>Git for Windows</strong> em git-scm.com.
+          </li>
+        </ul>
+        <p>Feche e abra o PowerShell e confira:</p>
+        <Cmd>{`node -v
+npm -v
+git --version`}</Cmd>
+        <p>
+          Extraia o zip com o botão direito → <Btn>Extrair tudo…</Btn> em <C>C:\Projetos\temp-extracao</C>. Entre nas subpastas até ver{" "}
+          <C>connector</C>, <C>worker</C>, <C>frontend</C> e <C>docs</C>. Esse caminho é a <strong>RAIZ</strong>.
+        </p>
+        <Note kind="warn">No PowerShell, rode um comando por linha. Não use &amp;&amp;.</Note>
+      </>
+    ),
+  },
+  {
+    id: "github",
+    group: "Instalação",
+    title: "2. Subir para o GitHub",
+    keywords: "git clone push commit repositorio tradebinance gitignore",
+    body: (
+      <>
+        <Cmd>{`cd C:\\Projetos
+git clone https://github.com/corretoresdabahiacom-create/TradeBinance.git
+cd C:\\Projetos\\TradeBinance
+Get-ChildItem -Force | Where-Object { $_.Name -ne ".git" } | Remove-Item -Recurse -Force`}</Cmd>
+        <p>Copie o projeto novo (troque RAIZ pelo seu caminho):</p>
+        <Cmd>{`Copy-Item -Path "RAIZ\\*" -Destination "C:\\Projetos\\TradeBinance" -Recurse -Force
+Copy-Item -Path "RAIZ\\.gitignore" -Destination "C:\\Projetos\\TradeBinance" -Force
+Get-Content .gitignore`}</Cmd>
+        <p>
+          O <C>.gitignore</C> precisa ter <C>.env</C>, <C>.dev.vars</C> e <C>node_modules/</C>. Depois:
+        </p>
+        <Cmd>{`git add -A
+git status
+git commit -m "Plataforma completa: sinais, bot, memória de padrões"
+git push origin main`}</Cmd>
+        <Note kind="danger">
+          O <C>git status</C> nunca pode listar <C>.env</C> ou <C>.dev.vars</C>. Se listar, pare. Se a branch der erro: <C>git branch -M main</C> e{" "}
+          <C>git push -u origin main</C>.
+        </Note>
+      </>
+    ),
+  },
+  {
+    id: "dependencias",
+    group: "Instalação",
+    title: "3. Instalar dependências",
+    keywords: "npm install pacotes",
+    body: (
+      <Cmd>{`cd C:\\Projetos\\TradeBinance\\connector
+npm install
+cd ..\\worker
+npm install
+cd ..\\frontend
+npm install`}</Cmd>
+    ),
+  },
+  {
+    id: "banco",
+    group: "Instalação",
+    title: "4. Banco de dados (Cloudflare D1)",
+    keywords: "d1 database wrangler login create execute schema tabelas database_id remote",
+    body: (
+      <>
+        <Cmd>{`cd C:\\Projetos\\TradeBinance\\worker
+npx wrangler login
+npx wrangler d1 create trade-binance-db`}</Cmd>
+        <p>
+          Copie o <C>database_id</C> exibido. Abra <C>worker\wrangler.toml</C> no Bloco de Notas e troque <C>COLE-AQUI-O-DATABASE-ID</C> pelo id (o
+          bloco já está pronto):
+        </p>
+        <Cmd>{`[[d1_databases]]
+binding = "DB"
+database_name = "trade-binance-db"
+database_id = "o-id-que-apareceu"`}</Cmd>
+        <p>
+          Crie as tabelas <strong>no banco real</strong> (o <C>--remote</C> é obrigatório):
+        </p>
+        <Cmd>{`npx wrangler d1 execute trade-binance-db --remote --file=./schema.sql
+npx wrangler d1 execute trade-binance-db --remote --command "SELECT name FROM sqlite_master WHERE type='table'"`}</Cmd>
+        <p>Devem aparecer: minute_bars, response_cache, signals, bot_events, pattern_occurrences e bot_settings.</p>
+        <Note>
+          O banco grava ~1 linha por minuto (barras de 1 minuto) e apaga sozinho dados antigos (barras com mais de 8 dias, eventos com mais de 45).
+          Cabe com folga no plano grátis da Cloudflare. Sem o banco, o Worker publicado responde “Banco D1 não configurado” — de propósito.
+        </Note>
+      </>
+    ),
+  },
+  {
+    id: "senhas",
+    group: "Instalação",
+    title: "5. Senhas (INGEST_TOKEN, ADMIN_TOKEN e READ_TOKEN)",
+    keywords: "segredo secret token senha admin ingest leitura read dev.vars gerar",
+    body: (
+      <>
+        <Defs
+          items={[
+            [<C key="i">INGEST_TOKEN</C>, "Senha que o connector usa para enviar dados ao Worker. Vai no Worker e no Railway (mesmo valor)."],
+            [<C key="a">ADMIN_TOKEN</C>, "Senha que você digita no painel “Editar robô”. Só no Worker. Precisa ser diferente da outra."],
+            [
+              <C key="r">READ_TOKEN</C>,
+              "Opcional, recomendada em testnet/real: sem ela, qualquer pessoa com o link do Worker vê suas posições e resultados. Com ela, o painel pede a senha uma vez (fica guardada só no seu navegador).",
+            ],
+          ]}
+        />
+        <p>Gere uma senha aleatória (rode duas vezes, uma para cada):</p>
+        <Cmd>{`-join ((48..57)+(65..90)+(97..122) | Get-Random -Count 40 | % {[char]$_})`}</Cmd>
+        <p>Grave no Worker (ele pede para colar o valor):</p>
+        <Cmd>{`cd C:\\Projetos\\TradeBinance\\worker
+npx wrangler secret put INGEST_TOKEN
+npx wrangler secret put ADMIN_TOKEN
+npx wrangler secret put READ_TOKEN`}</Cmd>
+        <p>
+          Para testar no seu computador, crie também <C>worker\.dev.vars</C> com as duas linhas <C>INGEST_TOKEN=…</C> e <C>ADMIN_TOKEN=…</C>.
+        </p>
+        <Note kind="warn">Guarde as senhas fora da pasta do projeto. Nunca envie em chat, print ou GitHub.</Note>
+      </>
+    ),
+  },
+  {
+    id: "teste-local",
+    group: "Instalação",
+    title: "6. Teste local (opcional)",
+    keywords: "local wrangler dev npm start localhost 5173 8787 env",
+    body: (
+      <>
+        <Cmd>{`cd C:\\Projetos\\TradeBinance\\connector
+Copy-Item .env.example .env
+notepad .env`}</Cmd>
+        <p>
+          No <C>.env</C>: <C>WORKER_URL=http://localhost:8787</C>, <C>INGEST_TOKEN=</C> (o mesmo), <C>BOT_ENABLED=true</C>, <C>TRADING_MODE=paper</C>.
+          Depois, em 3 janelas separadas do PowerShell:
+        </p>
+        <p>Na primeira vez, crie as tabelas no banco LOCAL de teste:</p>
+        <Cmd>{`cd C:\\Projetos\\TradeBinance\\worker
+npx wrangler d1 execute trade-binance-db --local --file=./schema.sql`}</Cmd>
+        <Cmd>{`cd C:\\Projetos\\TradeBinance\\worker
+npx wrangler dev`}</Cmd>
+        <Cmd>{`cd C:\\Projetos\\TradeBinance\\connector
+npm start`}</Cmd>
+        <Cmd>{`cd C:\\Projetos\\TradeBinance\\frontend
+npm run dev`}</Cmd>
+        <p>
+          Abra o endereço mostrado (normalmente http://localhost:5173). Se o connector mostrar erro <strong>451</strong>, a Binance bloqueia sua rede —
+          pule para o Railway (Europa).
+        </p>
+      </>
+    ),
+  },
+  {
+    id: "deploy",
+    group: "Instalação",
+    title: "7. Deploy do Worker e do Painel",
+    keywords: "deploy publicar cloudflare pages vite_worker_url workers.dev build dist",
+    body: (
+      <>
+        <h4>Worker</h4>
+        <Cmd>{`cd C:\\Projetos\\TradeBinance\\worker
+npx wrangler deploy`}</Cmd>
+        <p>
+          Anote a URL (<C>https://trade-binance-worker.SEUUSUARIO.workers.dev</C>). Teste abrindo <C>URL/api/health</C> — deve aparecer{" "}
+          <C>"ok": true</C> e <C>"database": "d1"</C>.
+        </p>
+        <h4>Painel (Cloudflare Pages pelo GitHub)</h4>
+        <ol>
+          <li>Cloudflare → Workers &amp; Pages → Create → Pages → Connect to Git → TradeBinance.</li>
+          <li>
+            Root directory: <C>frontend</C> · Build command: <C>npm run build</C> · Output: <C>dist</C>.
+          </li>
+          <li>
+            Variável: <C>VITE_WORKER_URL</C> = URL do Worker (sem barra no final).
+          </li>
+          <li>Save and Deploy.</li>
+        </ol>
+        <p>Alternativa pelo PowerShell:</p>
+        <Cmd>{`cd C:\\Projetos\\TradeBinance\\frontend
+$env:VITE_WORKER_URL="https://SUA-URL-DO-WORKER"
+npm run build
+npx wrangler pages deploy dist --project-name tradebinance`}</Cmd>
+      </>
+    ),
+  },
+  {
+    id: "railway",
+    group: "Instalação",
+    title: "8. Connector no Railway (Europa)",
+    keywords: "railway connector servidor amsterdam eu west variaveis start command",
+    body: (
+      <>
+        <ol>
+          <li>railway.com → New Project → Deploy from GitHub repo → TradeBinance.</li>
+          <li>
+            Settings: Root Directory <C>connector</C> · Start Command <C>npm start</C> · Region <strong>EU West (Amsterdam)</strong>.
+          </li>
+          <li>Variables (comece assim):</li>
+        </ol>
+        <Cmd>{`WORKER_URL=https://SUA-URL-DO-WORKER
+INGEST_TOKEN=o-mesmo-INGEST_TOKEN
+SYMBOL=BTCUSDT
+BOT_ENABLED=true
+TRADING_MODE=paper
+BOT_SYMBOLS=BTCUSDT
+BOT_INTERVALS=15m,1h
+RISK_PER_TRADE_PCT=0.5
+MAX_LEVERAGE=3
+MAX_DAILY_LOSS_PCT=2
+MAX_OPEN_POSITIONS=1
+MAX_TRADES_PER_DAY=6
+RAILWAY_DEPLOYMENT_DRAINING_SECONDS=30`}</Cmd>
+        <Note kind="warn">
+          <C>RAILWAY_DEPLOYMENT_DRAINING_SECONDS=30</C> é importante: por padrão o Railway mata o processo antigo na hora (0 s) ao atualizar. Com 30 s,
+          o robô termina o ciclo em andamento — nunca para entre a ordem de entrada e o stop.
+        </Note>
+        <p>
+          Em Deployments → Logs, procure <strong>“Primeiro trade real recebido nesta conexão”</strong>. Os dados chegam ao painel em até ~1 minuto.
+        </p>
+        <Note>O plano gratuito do Railway não é garantido para sempre; se o crédito acabar, o connector para e o painel mostra “Sem dados”.</Note>
+      </>
+    ),
+  },
+  {
+    id: "binance",
+    group: "Instalação",
+    title: "9. Integrar a Binance com segurança",
+    keywords: "api key chave secret binance testnet permissao saque withdrawals ip sub-conta one-way",
+    body: (
+      <>
+        <h4>Testnet (dinheiro de teste)</h4>
+        <ol>
+          <li>
+            Na Binance, abra o <strong>Demo Trading</strong> de Futuros e gere API Key e Secret lá (são diferentes das chaves reais). O robô usa o
+            endereço oficial atual do ambiente de teste (<C>demo-fapi.binance.com</C>). Se você já tem chaves do site antigo testnet.binancefuture.com,
+            adicione <C>BINANCE_TESTNET_URL=https://testnet.binancefuture.com</C>.
+          </li>
+          <li>
+            No Railway: <C>TRADING_MODE=testnet</C>, <C>BINANCE_API_KEY=…</C>, <C>BINANCE_API_SECRET=…</C>.
+          </li>
+          <li>
+            Para operar os sinais da memória: <C>PATTERN_TRADING_ALLOWED=true</C> e, no painel, ligar “O robô também opera”.
+          </li>
+        </ol>
+        <h4>Real</h4>
+        <ul>
+          <li>Use uma <strong>sub-conta só para o robô</strong>, com pouco dinheiro.</li>
+          <li>
+            Chave com <strong>apenas</strong> “Enable Reading” e “Enable Futures”.
+          </li>
+          <li>
+            <strong>NUNCA</strong> marque “Enable Withdrawals” (saque).
+          </li>
+          <li>Restrinja a chave ao IP do servidor (IP de saída do Railway).</li>
+          <li>Conta em One-way Mode.</li>
+        </ul>
+        <Cmd>{`TRADING_MODE=live
+BINANCE_API_KEY=chave-real
+BINANCE_API_SECRET=segredo-real
+LIVE_TRADING_CONFIRM=EU_ENTENDO_QUE_E_DINHEIRO_REAL`}</Cmd>
+        <Note kind="danger">As chaves ficam só nas variáveis do Railway. Nunca no GitHub, no painel, em chat ou print.</Note>
+      </>
+    ),
+  },
+  {
+    id: "variaveis",
+    group: "Instalação",
+    title: "Todas as variáveis do connector",
+    keywords: "env variaveis configuracao railway lista",
+    body: (
+      <Table
+        head={["Variável", "Para que serve"]}
+        rows={[
+          [<C key="1">SYMBOL</C>, "Ativo da coleta ao vivo (BTCUSDT)."],
+          [<C key="2">WORKER_URL</C>, "Endereço do Worker."],
+          [<C key="3">INGEST_TOKEN</C>, "Senha compartilhada com o Worker."],
+          [<C key="4">BOT_ENABLED</C>, "true liga o robô (sinais/ordens); false só coleta dados."],
+          [<C key="5">TRADING_MODE</C>, "paper, testnet ou live."],
+          [<C key="6">LIVE_TRADING_CONFIRM</C>, "Frase obrigatória para o modo real."],
+          [<C key="7">BINANCE_API_KEY / SECRET</C>, "Chaves (só testnet/live)."],
+          [<C key="8">BOT_SYMBOLS</C>, "Ativos que o robô analisa (separados por vírgula)."],
+          [<C key="9">BOT_INTERVALS</C>, "Tempos gráficos (ex.: 15m,1h)."],
+          [<C key="10">BOT_STRATEGIES</C>, "Vazio = todas as 5 estratégias."],
+          [<C key="11">REQUIRE_ELIGIBILITY</C>, "true = só opera estratégias aprovadas no backtest (false só é aceito em papel)."],
+          [<C key="12">BACKTEST_DAYS</C>, "Dias de histórico do backtest das estratégias (padrão 90)."],
+          [<C key="13">PAPER_START_BALANCE</C>, "Saldo inicial simulado do modo papel (padrão 1000)."],
+          [<C key="14">PATTERN_HISTORY_DAYS</C>, "Dias de velas para a memória (30–365; padrão 180)."],
+          [<C key="15">PATTERN_TRADING_ALLOWED</C>, "true permite operar sinais da memória em testnet/real."],
+          [<C key="16">MAX_POSITION_NOTIONAL_USDT</C>, "Teto extra do tamanho da posição (0 = sem teto extra)."],
+          [<C key="17">BINANCE_WS_BASE</C>, "Opcional; endereço do stream da Binance (deixe vazio)."],
+          [<C key="18">BINANCE_TESTNET_URL</C>, "Opcional; endereço do ambiente de teste (padrão demo-fapi.binance.com)."],
+          [<C key="19">ORPHAN_STOP_PCT</C>, "Distância (%) do stop de emergência em posição sem stop de origem desconhecida (0,5–10; padrão 2)."],
+          [<C key="20">BAR_PRICE_BIN</C>, "Opcional; largura das faixas de preço das barras (padrão automático: 1 USDT no BTC)."],
+          ["Travas de risco", "Veja “Travas de risco e freio de emergência”."],
+        ]}
+      />
+    ),
+  },
+
+  // ───────────────────────────── Problemas e avisos ─────────────────────────────
+  {
+    id: "problemas",
+    group: "Problemas e avisos",
+    title: "Se algo der errado",
+    keywords: "erro 451 401 503 1021 4120 sem dados nao funciona falha troubleshooting",
+    body: (
+      <Table
+        head={["Sintoma", "Causa provável", "O que fazer"]}
+        rows={[
+          ["Erro 451", "IP dos EUA/Brasil bloqueado pela Binance", "Rodar o connector no Railway, região Europa."],
+          ["“Banco D1 não configurado” (503)", "database_id não preenchido ou deploy antigo", "Seguir “Banco de dados” e rodar npx wrangler deploy de novo."],
+          ["410 no log do connector", "Connector antigo enviando para a rota antiga", "Atualizar o connector (git push) — ele envia barras de 1 minuto."],
+          ["Painel pede senha de leitura", "READ_TOKEN definido no Worker", "Digitar a senha no campo que aparece no topo."],
+          ["Tudo “Sem dados”", "Connector desligado ou WORKER_URL errada", "Ver logs do Railway e a variável WORKER_URL."],
+          ["0 trades recebidos", "Rede bloqueada ou conexão silenciosa", "Ver log do connector; ele reconecta sozinho."],
+          ["401 no envio de dados", "INGEST_TOKEN diferente", "Usar o mesmo valor no Worker e no Railway."],
+          ["503 ao salvar no painel", "ADMIN_TOKEN ausente ou igual ao INGEST_TOKEN", "npx wrangler secret put ADMIN_TOKEN com outro valor."],
+          ["“Não autorizado” ao salvar", "Senha digitada errada", "Digite o ADMIN_TOKEN exato, sem espaços."],
+          ["Painel sem dados após deploy", "VITE_WORKER_URL errada", "Corrigir no Pages e refazer o deploy."],
+          ["Erro -1021", "Relógio fora de sincronia", "O robô ressincroniza sozinho; se persistir, reinicie."],
+          ["Erro -2015", "Chave sem permissão ou IP não liberado", "Conferir permissões Futures/Reading e o IP na Binance."],
+          ["Erro -4120", "Ordem condicional no endpoint antigo", "O código já usa o novo; se aparecer, envie o log."],
+          ["Nenhum sinal por dias", "Filtro rigoroso / amostra pequena", "Normal. Veja a Calibração; reduza indicadores ou amostra mínima com cuidado."],
+          ["Sinal “não validado”", "Walk-forward do par ainda não aprovado de forma estável", "É só informativo; o robô não opera esse sinal."],
+          ["Alerta “Símbolo sob vigilância”", "Estado incerto após falha de rede ou posição sem dono", "O robô resolve sozinho; confira na Binance se persistir mais de 2 min."],
+          ["d1 execute sem efeito", "Faltou --remote", "Rodar de novo com --remote."],
+          ["“Muitas requisições” no painel", "Várias abas/aparelhos na mesma rede", "O painel espera e tenta de novo sozinho; feche abas sobrando."],
+        ]}
+      />
+    ),
+  },
+  {
+    id: "avisos",
+    group: "Problemas e avisos",
+    title: "Avisos importantes",
+    keywords: "risco garantia aviso honesto perda dinheiro",
+    body: (
+      <>
+        <ul>
+          <li>Os testes automáticos passam, mas nada foi executado contra a Binance real durante o desenvolvimento.</li>
+          <li>O acerto mínimo de 70% é um filtro sobre o passado, não uma promessa. O histórico pode não se repetir.</li>
+          <li>Aprovação no backtest e no walk-forward reduz a chance de sorte, mas não garante resultado futuro.</li>
+          <li>É normal o robô passar dias sem operar: ele só entra quando a evidência é suficiente.</li>
+          <li>Comece pequeno, com sub-conta, e use apenas dinheiro que você aceita perder.</li>
+          <li>Este aplicativo não é recomendação de investimento.</li>
+        </ul>
+      </>
+    ),
+  },
+];

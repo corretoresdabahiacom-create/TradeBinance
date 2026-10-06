@@ -100,7 +100,10 @@ export interface MarketAnalysisSummary {
   currentPrice: number | null;
   volumeProfile: VolumeProfileResult | null;
   orderFlowCandles: OrderFlowCandle[];
+  /** Último candle de 1 minuto FECHADO (o que entra no score). */
   latestCandle: OrderFlowCandle | null;
+  /** Minuto em formação (informativo). */
+  formingCandle?: OrderFlowCandle | null;
   imbalance: ImbalanceResult | null;
   absorptionEvents: AbsorptionEvent[];
   exhaustionEvents: ExhaustionEvent[];

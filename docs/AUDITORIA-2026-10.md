@@ -1,0 +1,121 @@
+# Auditoria completa — Trade Binance (out/2026)
+
+Quatro revisões independentes, uma para cada parte: integração com a
+Binance e o robô, Worker e banco, telas, e assertividade/estatística. Cada
+achado foi reproduzido (script ou teste) ou conferido na documentação
+oficial antes de ser corrigido. Depois das correções, os cenários de falha
+reproduzidos viraram testes permanentes.
+
+## Resultado dos testes depois das correções
+
+| Parte | Testes | Outras verificações |
+|---|---|---|
+| connector | 201 passando | `tsc` limpo; repros do revisor agora terminam com a posição protegida |
+| worker | 197 passando | `tsc` limpo; `wrangler deploy --dry-run` (wrangler 4) ok; rodou no `workerd` local com D1 local |
+| frontend | 6 passando | `tsc` + `vite build` ok; teste no navegador (1280 px e 360 px) |
+
+## Críticos (corrigidos)
+
+1. **Posição podia ficar aberta sem stop e ninguém tentava de novo.** Se a
+   rede caísse no meio da entrada, o robô bloqueava o símbolo e nunca mais
+   olhava. → *Vigilância de posições* (`connector/src/bot/executors.ts`,
+   `guard`): a cada ciclo lê a posição, garante o stop, fecha se o stop for
+   impossível, reassume posições próprias e só libera após 3 leituras
+   zeradas. Testes: `guard.test.ts`.
+2. **Leitura atrasada da Binance cancelava o stop de uma posição executada.**
+   → usa a quantidade executada da resposta da ordem, insiste nas leituras
+   com pausa e nunca cancela o stop nesse caminho.
+3. **O banco grátis estourava em ~1 hora.** Cada negócio virava 3 linhas
+   gravadas no D1 (cota: 100 mil/dia). → barras de 1 minuto agregadas no
+   connector (~1 linha/minuto) e retenção automática.
+4. **Telas de análise passavam do limite de CPU grátis (10 ms) e da
+   memória.** → análise calculada uma vez por minuto (no fechamento da
+   barra) e guardada pronta; o painel só lê (~3–4 ms medidos no V8).
+5. **Assertividade impossível com o stop curto.** Stop mediano de ~0,4% →
+   custos de ~0,36R por operação; o alvo de 0,5R precisava de ~93% de
+   acerto só para empatar, e o painel mostrava "73%". → stop mínimo da
+   memória = maior entre 1,2 ATR e 0,6% do preço; perfil curto passou para
+   0,75R; o empate exibido vem dos stops reais registrados.
+
+## Altos (corrigidos)
+
+- Chamadas à Binance sem tempo limite (até 5 min presas) → 10 s, tratado como "estado desconhecido".
+- Desligar/atualizar o connector podia cortar uma entrada entre a ordem e o stop → espera o ciclo terminar.
+- Buffer de negócios sem limite e reenvio do acúmulo inteiro → envio em partes, um por vez, teto de 1 dia.
+- Recuperação de negócios perdidos nunca recuperava nada (formato REST ≠ stream) → guard próprio + paginação.
+- Endereço da testnet desatualizado → `demo-fapi.binance.com` (doc oficial), com opção do antigo.
+- "Acerto" que dava prejuízo depois das taxas → acerto exige resultado líquido positivo.
+- Taxa exibida inflada por escolher a melhor entre centenas de combinações → taxa ajustada (encolhimento) + Wilson 95%.
+- Aprovação do walk-forward passava por sorte com reavaliação a cada hora → aprovação estável (hoje, −7 e −14 dias). Em 40 mercados simulados sem vantagem e sem custos: 0 aprovações (antes ~30%).
+- Painel fazia ~37 mil requisições/dia por aba e travava no limite → ~9/minuto, pausa com a aba escondida, espera crescente após erro.
+- Requisição presa congelava o preço com status "recente" → tempo limite + idade do dado calculada no aparelho.
+- Botão "Salvando…" travava após falha de rede → sempre volta, com mensagem.
+- Worker publicado sem D1 usava memória dividida entre servidores → agora se recusa (503) com explicação.
+- Exportar constantes no arquivo principal impedia o Worker de iniciar no runtime da Cloudflare (achado no teste com `workerd`) → só o handler é exportado; teste garante.
+
+## Segunda rodada (revisão independente das correções)
+
+Uma nova revisão, sem ter visto as correções sendo feitas, achou e foram corrigidos:
+
+- Com `READ_TOKEN` ligado, o robô não conseguia ler as configurações e
+  seguia com o padrão sem avisar → o connector lê com o `INGEST_TOKEN` e
+  avisa quando não consegue ler.
+- Configuração salva antes de um limite mudar voltava inteira ao padrão
+  (religando estratégias desligadas) → os números são ajustados aos limites.
+- A vigilância podia fechar a mercado uma posição MANUAL do usuário e não
+  reconhecia stop-limite/stop móvel como proteção → posição que o robô não
+  abriu nunca é fechada por ele (só recebe stop e alerta); todos os tipos de
+  stop contam como proteção; ações do robô geram aviso imediato.
+- O editor apagava edições não salvas ao reler as configurações (a cada 5
+  min ou ao voltar para a aba) → só recarrega se o servidor mudou, e avisa.
+- Token errado fazia descartar alertas críticos → 401/403 continuam na fila.
+- Minuto extremo com faixas demais era recusado inteiro → faixas juntadas.
+- Lote grande demais (413) travava o envio → divide o lote.
+- Minuto fechado podia não disparar a análise com relógios diferentes entre
+  Railway e Cloudflare → também conta quando o lote traz o minuto seguinte.
+- Pré-visualização de padrões gravava uma linha de cache por combinação
+  (abuso da cota) → só a consulta com os parâmetros salvos vai ao cache.
+- Resposta da ordem com `executedQty 0` e status não final era tratada como
+  "nada executou" → só status final (EXPIRED/CANCELED/REJECTED).
+- Resposta perdida + nova tentativa de stop recusada podia fechar uma
+  posição já protegida → qualquer stop no lado certo conta.
+- Posição invertida no app → alerta crítico, sem alvo do lado errado.
+- Resultado de posição vigiada ainda não publicado pela Binance → espera.
+- Railway mata o processo na hora ao atualizar (padrão 0 s, conferido na
+  documentação) → `RAILWAY_DEPLOYMENT_DRAINING_SECONDS=30` no guia.
+
+## Médios e baixos (corrigidos)
+
+Contabilidade de perdas de fechamentos de emergência; alvo não colocado
+sem nova tentativa; modo papel mais otimista que o backtest (gap e
+slippage de stop); limite de posições ignorando posições sem dono; fila de
+eventos que se bloqueava e descartava alertas críticos; configuração
+`BOT_KILL_SWITCH=on` lida como `false`; heartbeat do WebSocket; limites de
+imbalance e absorção em escala errada; score usando o minuto em formação e
+eventos de horas atrás; bordas das faixas de preço; `Math.max(...)` que
+estourava a pilha; histórico de sinais gravável por qualquer requisição
+pública; backtest sem custos e com sinais sobrepostos; profit factor em %
+em vez de R; limitador por IP que travava quem insistia e vazava memória;
+leitura pública de posições (agora há `READ_TOKEN` opcional); campos
+numéricos que viravam 0 ao apagar; tooltips fora da tela no celular;
+números sem formatação brasileira; erro numa seção apagava o painel inteiro;
+`lightweight-charts` instalado sem uso; sem favicon.
+
+## O que NÃO foi possível verificar
+
+- Nada foi executado contra a Binance real (a rede do ambiente de
+  desenvolvimento bloqueia `fapi.binance.com`). Endpoints e parâmetros
+  foram conferidos no SDK oficial e na documentação. A fase de testnet
+  existe para isso.
+- Se as ordens condicionais (`/fapi/v1/algoOrder`) funcionam no ambiente
+  de testes da Binance não está documentado — confirme na testnet antes do real.
+- Frequência real de sinais em BTC: as simulações indicam que, com filtros
+  honestos, o robô pode passar semanas sem operar.
+
+## Pendências conhecidas (não críticas)
+
+- Ordens com gatilho por preço de marcação (live) × máximas/mínimas do
+  último preço (histórico): um pavio pode contar no histórico sem disparar ao vivo.
+- Funding não entra no resultado da memória de padrões (≈0,1R em operações longas).
+- O limite por IP é por instância do Worker; para um limite global, use as
+  regras de rate limiting do painel da Cloudflare.

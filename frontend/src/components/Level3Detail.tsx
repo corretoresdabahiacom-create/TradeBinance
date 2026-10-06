@@ -1,6 +1,12 @@
 import { AccordionSection } from "./AccordionSection";
 import { useBacktestResults } from "../hooks/useBacktestResults";
+import { BotPanel } from "./BotPanel";
+import { PatternPanel } from "./PatternPanel";
+import { BotSettingsEditor } from "./BotSettingsEditor";
+import { useBotSettings } from "../hooks/usePatternData";
+import type { BotEvent } from "../hooks/useBotEvents";
 import type { MarketAnalysisSummary } from "../types/market-analysis";
+import { EVENT_LABEL, fmtNum, fmtPct, fmtPrice, fmtSigned, fmtTime, fmtVol } from "../lib/format";
 
 const emptyStateStyle: React.CSSProperties = {
   color: "var(--text-muted)",
@@ -36,28 +42,52 @@ const tdStyle: React.CSSProperties = {
 
 interface Level3DetailProps {
   summary: MarketAnalysisSummary | null;
+  botEvents: BotEvent[] | null;
+  botError: string | null;
+  symbol?: string;
 }
 
-export function Level3Detail({ summary }: Level3DetailProps) {
+export function Level3Detail({ summary, botEvents, botError, symbol = "BTCUSDT" }: Level3DetailProps) {
+  const bot = useBotSettings();
   return (
     <section aria-label="Detalhamento" style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-      {summary && summary.warnings.length > 0 && (
+      {summary && (summary.warnings ?? []).length > 0 && (
         <div
           className="no-data"
           style={{ padding: "8px 12px", borderRadius: "var(--radius)", fontSize: 12 }}
         >
-          {summary.warnings.map((w, i) => (
+          {(summary.warnings ?? []).map((w, i) => (
             <div key={i}>{w}</div>
           ))}
         </div>
       )}
 
-      <AccordionSection title="Volume Profile" defaultOpen>
-        {summary?.volumeProfile && summary.volumeProfile.levels.length > 0 ? (
+      <AccordionSection title="Padrões de vela e sinais de entrada" defaultOpen helpId="padroes">
+        <PatternPanel settings={bot.settings} symbol={symbol} />
+      </AccordionSection>
+
+      <AccordionSection title="Editar robô (perfis, acerto mínimo, indicadores)" helpId="editor">
+        <BotSettingsEditor
+          settings={bot.settings}
+          editable={bot.editable}
+          updatedAt={bot.updatedAt}
+          loadError={bot.error}
+          symbol={symbol}
+          save={bot.save}
+          onRetry={bot.reload}
+        />
+      </AccordionSection>
+
+      <AccordionSection title="Robô e sinais" helpId="robo-sinais">
+        <BotPanel events={botEvents} error={botError} />
+      </AccordionSection>
+
+      <AccordionSection title="Volume Profile" helpId="volume-profile">
+        {summary?.volumeProfile && (summary.volumeProfile.levels ?? []).length > 0 ? (
           <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
             <div style={{ fontSize: 12, color: "var(--text-muted)" }}>
-              {summary.tradesAnalyzed} trades reais analisados · POC {summary.volumeProfile.poc} · VAH{" "}
-              {summary.volumeProfile.vah} · VAL {summary.volumeProfile.val}
+              {fmtNum(summary.tradesAnalyzed, 0)} negócios reais na última hora · POC {fmtPrice(summary.volumeProfile.poc)} · VAH{" "}
+              {fmtPrice(summary.volumeProfile.vah)} · VAL {fmtPrice(summary.volumeProfile.val)}
               {summary.volumeProfile.insufficientData && " · amostra ainda considerada insuficiente"}
             </div>
             <table style={tableStyle}>
@@ -65,8 +95,8 @@ export function Level3Detail({ summary }: Level3DetailProps) {
                 <tr>
                   <th style={thStyle}>Preço</th>
                   <th style={thStyle}>Volume</th>
-                  <th style={thStyle}>Buy</th>
-                  <th style={thStyle}>Sell</th>
+                  <th style={thStyle}>Compra</th>
+                  <th style={thStyle}>Venda</th>
                 </tr>
               </thead>
               <tbody>
@@ -75,10 +105,10 @@ export function Level3Detail({ summary }: Level3DetailProps) {
                   .slice(0, 8)
                   .map((level) => (
                     <tr key={level.price}>
-                      <td style={tdStyle}>{level.price}</td>
-                      <td style={tdStyle}>{level.totalVolume.toFixed(3)}</td>
-                      <td style={{ ...tdStyle, color: "var(--bullish)" }}>{level.buyVolume.toFixed(3)}</td>
-                      <td style={{ ...tdStyle, color: "var(--bearish)" }}>{level.sellVolume.toFixed(3)}</td>
+                      <td style={tdStyle}>{fmtPrice(level.price)}</td>
+                      <td style={tdStyle}>{fmtVol(level.totalVolume)}</td>
+                      <td style={{ ...tdStyle, color: "var(--bullish)" }}>{fmtVol(level.buyVolume)}</td>
+                      <td style={{ ...tdStyle, color: "var(--bearish)" }}>{fmtVol(level.sellVolume)}</td>
                     </tr>
                   ))}
               </tbody>
@@ -87,58 +117,57 @@ export function Level3Detail({ summary }: Level3DetailProps) {
         ) : (
           <div style={emptyStateStyle}>
             {summary
-              ? `Sem dados — ${summary.tradesAnalyzed} trade(s) real(is) no período selecionado, ainda insuficiente para um perfil.`
+              ? `Sem dados — ${summary.tradesAnalyzed} negócio(s) real(is) na última hora, ainda insuficiente para um perfil.`
               : "Sem dados — aguardando o resumo de análise."}
           </div>
         )}
       </AccordionSection>
 
-      <AccordionSection title="Gráfico / Order Flow">
-        {summary && summary.orderFlowCandles.length > 0 ? (
+      <AccordionSection title="Order Flow (minuto a minuto)" helpId="volume-profile">
+        {summary && (summary.orderFlowCandles ?? []).length > 0 ? (
+          <div style={{ overflowX: "auto" }}>
           <table style={tableStyle}>
             <thead>
               <tr>
-                <th style={thStyle}>Horário</th>
-                <th style={thStyle}>Close</th>
+                <th style={thStyle}>Minuto</th>
+                <th style={thStyle}>Fechamento</th>
                 <th style={thStyle}>Delta</th>
-                <th style={thStyle}>Cum. Delta</th>
+                <th style={thStyle}>Delta acumulado</th>
               </tr>
             </thead>
             <tbody>
-              {summary.orderFlowCandles.slice(-8).map((c) => (
+              {summary.orderFlowCandles.slice(-8).reverse().map((c) => (
                 <tr key={c.windowStart}>
-                  <td style={tdStyle}>{new Date(c.windowStart).toLocaleTimeString()}</td>
-                  <td style={tdStyle}>{c.close}</td>
-                  <td style={{ ...tdStyle, color: c.delta >= 0 ? "var(--bullish)" : "var(--bearish)" }}>
-                    {c.delta.toFixed(3)}
-                  </td>
-                  <td style={tdStyle}>{c.cumulativeDelta.toFixed(3)}</td>
+                  <td style={tdStyle}>{fmtTime(c.windowStart)}</td>
+                  <td style={tdStyle}>{fmtPrice(c.close)}</td>
+                  <td style={{ ...tdStyle, color: c.delta >= 0 ? "var(--bullish)" : "var(--bearish)" }}>{fmtSigned(c.delta, 3)}</td>
+                  <td style={tdStyle}>{fmtSigned(c.cumulativeDelta, 3)}</td>
                 </tr>
               ))}
             </tbody>
           </table>
+          <div style={{ fontSize: 11, color: "var(--text-muted)", marginTop: 4 }}>Últimos 8 minutos FECHADOS, do mais novo para o mais antigo.</div>
+          </div>
         ) : (
           <div style={emptyStateStyle}>
-            Sem dados — candles de Order Flow aparecerão aqui assim que houver trades reais
-            suficientes no período selecionado. O gráfico visual (Lightweight Charts) ainda não
-            foi integrado; esta tabela mostra os mesmos números que ele usaria.
+            Sem dados — os minutos de Order Flow aparecem aqui assim que o connector enviar negócios reais.
           </div>
         )}
       </AccordionSection>
 
-      <AccordionSection title="Eventos (Imbalance, Absorption, Exhaustion, Estrutura)">
+      <AccordionSection title="Eventos (Imbalance, Absorption, Exhaustion, Estrutura)" helpId="volume-profile">
         <EventsList summary={summary} />
       </AccordionSection>
 
-      <AccordionSection title="Backtesting (histórico de sinais reais)">
+      <AccordionSection title="Backtesting (histórico de sinais reais)" helpId="backtest">
         <BacktestSection symbol={summary?.symbol ?? "BTCUSDT"} />
       </AccordionSection>
 
-      <AccordionSection title="Como isso é calculado">
+      <AccordionSection title="Como isso é calculado" helpId="glossario">
         <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
           <Explanation
             title="POC / VAH / VAL"
-            text="Os trades reais recebidos são agregados por nível de preço. O POC é o nível de maior volume. A Value Area (VAH/VAL) se expande a partir do POC, sempre para o lado adjacente de maior volume, até acumular ~70% do volume total — um algoritmo determinístico, sem aleatoriedade."
+            text="Os negócios reais são somados por faixa de preço (no BTC, faixas de 1 USDT) a cada minuto pelo connector, e o painel soma a última hora. O POC é a faixa de maior volume. A Value Area (VAH/VAL) se expande a partir do POC, sempre para o lado vizinho de maior volume, até acumular ~70% do volume. POC/VAH/VAL indicam a borda inferior da faixa."
           />
           <Explanation
             title="Delta e Cumulative Delta"
@@ -158,7 +187,7 @@ export function Level3Detail({ summary }: Level3DetailProps) {
           />
           <Explanation
             title="Confluence Score"
-            text="Combina os fatores acima com pesos explícitos e documentados em um score de -10 a +10. Cada fator que contribuiu aparece listado como razão. Isto NÃO é uma probabilidade de acerto nem uma taxa histórica — essas métricas só existem depois de um backtesting com amostra documentada."
+            text="Combina os fatores acima com pesos explícitos em um score de −10 a +10, usando só o último minuto FECHADO e eventos dos últimos 15 minutos; cada grupo de eventos tem um teto, para vários eventos parecidos não se somarem sem limite. Cada fator aparece listado como razão. Isto NÃO é probabilidade de acerto — essa só existe depois de backtesting com amostra documentada."
           />
         </div>
       </AccordionSection>
@@ -172,24 +201,15 @@ function BacktestSection({ symbol }: { symbol: string }) {
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
       <div style={{ fontSize: 12, color: "var(--text-muted)" }}>
-        Mede o que realmente aconteceu depois de cada sinal (Confluence Score) já gravado pelo
-        sistema. Sem isto, "assertividade" seria só uma palavra — aqui é medida contra dados
-        reais, sempre com o tamanho da amostra ao lado.
+        Mede o que o preço fez depois de cada sinal do Confluence Score gravado nas últimas 24 h (o Worker grava no fechamento de
+        cada minuto, com configuração fixa). Retornos já descontam taxas; sinais sobrepostos não contam duas vezes.
       </div>
       <button
         type="button"
         onClick={() => fetchResults(24)}
         disabled={status === "loading"}
-        style={{
-          alignSelf: "flex-start",
-          background: "var(--surface-raised)",
-          border: "1px solid var(--border)",
-          color: "var(--text)",
-          borderRadius: "var(--radius)",
-          padding: "6px 12px",
-          fontSize: 12,
-          cursor: status === "loading" ? "default" : "pointer",
-        }}
+        className="btn"
+        style={{ alignSelf: "flex-start", fontSize: 13 }}
       >
         {status === "loading" ? "Calculando…" : "Calcular backtest (últimas 24h de sinais)"}
       </button>
@@ -203,7 +223,7 @@ function BacktestSection({ symbol }: { symbol: string }) {
       {result && (
         <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
           <div style={{ fontSize: 12, color: "var(--text-muted)" }}>
-            {result.signalsFound} sinal(is) encontrado(s) · {result.setupsEvaluable} avaliável(is)
+            {result.signalsFound} sinal(is) gravado(s) · {result.setupsEvaluable} independente(s) e avaliável(is)
           </div>
           {result.warnings.map((w, i) => (
             <div key={i} className="no-data" style={{ padding: "6px 10px", borderRadius: "var(--radius)", fontSize: 12 }}>
@@ -211,47 +231,47 @@ function BacktestSection({ symbol }: { symbol: string }) {
             </div>
           ))}
           {result.horizonResults.length > 0 && (
+            <div style={{ overflowX: "auto" }}>
             <table style={tableStyle}>
               <thead>
                 <tr>
                   <th style={thStyle}>Horizonte</th>
                   <th style={thStyle}>Amostra</th>
                   <th style={thStyle}>Win Rate</th>
-                  <th style={thStyle}>Retorno médio</th>
+                  <th style={thStyle}>Retorno médio (líquido)</th>
                   <th style={thStyle}>Profit Factor</th>
                 </tr>
               </thead>
               <tbody>
                 {result.horizonResults.map((h) => (
                   <tr key={h.horizon}>
-                    <td style={tdStyle}>{h.horizon} candles</td>
+                    <td style={tdStyle}>{h.horizon} min</td>
                     <td style={tdStyle}>{h.sampleSize}</td>
                     <td style={tdStyle}>
-                      {h.winRate !== null ? `${(h.winRate * 100).toFixed(1)}%` : "—"}
+                      {h.winRate !== null ? fmtPct(h.winRate * 100, 1) : "—"}
                       {h.sampleSize > 0 && (
                         <span style={{ color: "var(--text-muted)" }}> (n={h.sampleSize})</span>
                       )}
                     </td>
                     <td style={tdStyle}>
-                      {h.averageReturnPct !== null ? `${h.averageReturnPct.toFixed(3)}%` : "—"}
+                      {h.averageReturnPct !== null ? `${fmtSigned(h.averageReturnPct, 3)}%` : "—"}
                     </td>
                     <td style={tdStyle}>
-                      {h.profitFactor === null
-                        ? "—"
-                        : h.profitFactor === Infinity
-                          ? "∞"
-                          : h.profitFactor.toFixed(2)}
+                      {h.profitFactor === null ? "—" : h.profitFactor === Infinity ? "∞ (sem perdas)" : fmtNum(h.profitFactor, 2)}
                     </td>
                   </tr>
                 ))}
               </tbody>
             </table>
+            </div>
           )}
         </div>
       )}
     </div>
   );
 }
+
+const DIR: Record<string, string> = { bullish: "alta", bearish: "baixa", neutral: "neutro" };
 
 function EventsList({ summary }: { summary: MarketAnalysisSummary | null }) {
   if (!summary) {
@@ -261,25 +281,25 @@ function EventsList({ summary }: { summary: MarketAnalysisSummary | null }) {
   type Row = { timestamp: number; label: string; price: number; detail: string; color?: string };
 
   const rows: Row[] = [
-    ...summary.absorptionEvents.map((e) => ({
+    ...(summary.absorptionEvents ?? []).map((e) => ({
       timestamp: e.timestamp,
-      label: e.type,
+      label: EVENT_LABEL[e.type] ?? e.type,
       price: e.price,
       detail: e.explanation,
       color: e.type === "POSSIBLE_BUY_ABSORPTION" ? "var(--bullish)" : "var(--bearish)",
     })),
-    ...summary.exhaustionEvents.map((e) => ({
+    ...(summary.exhaustionEvents ?? []).map((e) => ({
       timestamp: e.timestamp,
-      label: e.type,
+      label: EVENT_LABEL[e.type] ?? e.type,
       price: e.price,
       detail: e.explanation,
       color: "var(--accent)",
     })),
     ...(summary.marketStructure?.events.map((e) => ({
       timestamp: e.timestamp,
-      label: `${e.type} (${e.label})`,
+      label: e.label && e.label !== e.type ? `${EVENT_LABEL[e.type] ?? e.type} · ${e.label}` : EVENT_LABEL[e.type] ?? e.type,
       price: e.price,
-      detail: `${e.previousDirection} → ${e.newDirection}`,
+      detail: `${DIR[e.previousDirection] ?? e.previousDirection} → ${DIR[e.newDirection] ?? e.newDirection}`,
       color: e.type === "CHOCH" ? "var(--accent)" : undefined,
     })) ?? []),
   ].sort((a, b) => b.timestamp - a.timestamp);
@@ -287,9 +307,8 @@ function EventsList({ summary }: { summary: MarketAnalysisSummary | null }) {
   if (rows.length === 0) {
     return (
       <div style={emptyStateStyle}>
-        Nenhum evento mensurável detectado no período selecionado ({summary.tradesAnalyzed} trades
-        analisados). Isso é uma leitura válida — significa que as condições configuradas nos
-        engines não foram atingidas, não que algo falhou.
+        Nenhum evento mensurável na última hora ({fmtNum(summary.tradesAnalyzed, 0)} negócios analisados). Isso é uma leitura
+        válida — as condições dos engines não foram atingidas, não que algo falhou.
       </div>
     );
   }
@@ -302,10 +321,10 @@ function EventsList({ summary }: { summary: MarketAnalysisSummary | null }) {
             <span style={{ fontFamily: "var(--font-display)", color: row.color ?? "var(--text)" }}>
               {row.label}
             </span>
-            <span style={{ color: "var(--text-muted)" }}>{new Date(row.timestamp).toLocaleTimeString()}</span>
+            <span style={{ color: "var(--text-muted)" }}>{fmtTime(row.timestamp)}</span>
           </div>
           <div style={{ fontSize: 12, color: "var(--text-muted)" }}>
-            preço {row.price} — {row.detail}
+            preço {fmtPrice(row.price)} — {row.detail}
           </div>
         </div>
       ))}

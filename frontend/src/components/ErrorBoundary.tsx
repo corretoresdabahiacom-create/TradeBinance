@@ -51,3 +51,34 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
     return this.props.children;
   }
 }
+
+/**
+ * Proteção POR SEÇÃO: um erro numa parte do painel (ex.: Worker e painel
+ * em versões diferentes) não apaga o preço, os alertas e o resto.
+ */
+export class SectionBoundary extends Component<{ name: string; children: ReactNode }, ErrorBoundaryState> {
+  state: ErrorBoundaryState = { error: null };
+
+  static getDerivedStateFromError(error: Error): ErrorBoundaryState {
+    return { error };
+  }
+
+  componentDidCatch(error: Error, info: ErrorInfo) {
+    console.error(`Erro na seção "${this.props.name}":`, error, info.componentStack);
+  }
+
+  render() {
+    if (this.state.error) {
+      return (
+        <div role="alert" className="no-data" style={{ padding: "10px 12px", borderRadius: "var(--radius)", fontSize: 12 }}>
+          Esta parte do painel ({this.props.name}) não conseguiu ser exibida: {this.state.error.message}. O restante continua
+          funcionando.{" "}
+          <button type="button" className="btn" style={{ minHeight: 28, padding: "2px 10px" }} onClick={() => this.setState({ error: null })}>
+            Tentar de novo
+          </button>
+        </div>
+      );
+    }
+    return this.props.children;
+  }
+}

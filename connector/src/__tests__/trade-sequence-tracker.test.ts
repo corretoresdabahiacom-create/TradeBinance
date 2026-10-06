@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { TradeSequenceTracker } from "../gateway/trade-sequence-tracker";
+import { TradeSequenceTracker } from "../trade-sequence-tracker";
 
 describe("TradeSequenceTracker — deduplicação e ordenação", () => {
   it("aceita o primeiro trade recebido sem gap", () => {

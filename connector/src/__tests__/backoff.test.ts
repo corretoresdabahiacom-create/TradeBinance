@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { computeBackoffMs } from "../gateway/backoff";
+import { computeBackoffMs } from "../backoff";
 
 describe("computeBackoffMs — estratégia de reconexão", () => {
   it("retorna o valor base na primeira tentativa (attempt <= 0)", () => {

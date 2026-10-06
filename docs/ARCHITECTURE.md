@@ -1190,3 +1190,352 @@ de nunca-gravada para gravada).
   backtest, mas ninguém rodou essa validação ainda (é exatamente o que
   a rota nova permite fazer, a partir de agora).
 
+## 35. Remoção do Durable Object (arquitetura sem estado)
+
+Motivo: Durable Objects exigem o plano **Workers Paid** ($5/mês) da
+Cloudflare, mesmo só para testar em `wrangler dev --remote` ou fazer
+deploy. O usuário optou por não pagar por isso. Esta seção documenta a
+reestruturação completa.
+
+### Nova arquitetura
+
+```
+connector/ (Node.js, roda fora da Cloudflare — seu PC, um VPS grátis, etc.)
+   WebSocket real com a Binance (wss://)
+   -> normalização, dedup, gap detection, backfill (lógica já existente, só movida)
+   -> POST /api/ingest/:symbol/trades (autenticado por token) a cada 5s em lote
+        |
+        v
+worker/ (Cloudflare Worker, 100% sem estado, plano Free)
+   -> grava no D1 (ou fallback em memória para teste rápido)
+   -> /api/gateway/:symbol/diagnostics   (derivado do D1, status INFERIDO pela frescura do dado)
+   -> /api/analysis/:symbol/summary      (roda os 8 engines sobre trades reais em D1)
+   -> /api/backtest/:symbol/results      (avalia sinais já gravados)
+```
+
+### O que mudou
+
+- `worker/src/gateway/` (Durable Object, binance-mapper, trade-sequence-tracker,
+  backoff) foi **removido do worker** e **movido para `connector/`** —
+  são módulos puros, sem nenhuma dependência de Cloudflare Workers,
+  então migraram quase sem alteração.
+- **Correção importante durante a migração:** a URL da Binance precisou
+  voltar a usar `wss://` no connector (Node.js real, biblioteca `ws`).
+  O `https://` era um workaround específico da API `fetch()` do
+  Cloudflare Workers (que não aceita esquema `wss://`) — não existe mais
+  esse workaround porque o Worker não fala mais com a Binance.
+- `worker/src/lib/trade-repository.ts` ganhou dois métodos novos
+  (`countRange`, `latestTrade`) que sustentam o diagnóstico derivado
+  do D1, sem precisar buscar todo o histórico para contar linhas.
+- Novo endpoint **`POST /api/ingest/:symbol/trades`** — autenticado por
+  `Authorization: Bearer <INGEST_TOKEN>` (segredo compartilhado entre
+  connector e worker). Sem isso, qualquer um na internet poderia gravar
+  trades falsos no D1, violando a regra central do projeto.
+- `/api/gateway/:symbol/diagnostics` deixou de ser um estado reportado
+  ativamente por um processo vivo e virou algo **inferido** a partir da
+  frescura do dado mais recente em D1: `CONNECTED` (trade com menos de
+  15s), `STALE` (há dado, mas antigo) ou `DISCONNECTED` (nenhum dado).
+  **Limitação real e documentada:** o Worker não sabe mais se o
+  connector está "tentando reconectar" ou "totalmente parado" — só sabe
+  há quanto tempo veio o último trade. É uma perda de granularidade de
+  diagnóstico em troca de não precisar de Durable Objects.
+- `/api/analysis/:symbol/summary` e `/api/backtest/:symbol/results`
+  simplificaram — antes proxyavam pela Durable Object para buscar
+  trades, agora consultam o `TradeStore` (D1) diretamente.
+- Frontend: `useGatewayDiagnostics` deixou de abrir WebSocket e virou
+  poll REST a cada 5s (mesmo padrão já usado por `useMarketAnalysis`).
+  **Perda real de granularidade:** antes o preço podia atualizar a cada
+  trade individual (via push); agora atualiza a cada 5s. O dado
+  continua 100% real, só a cadência de atualização da TELA mudou.
+- `wrangler.toml` perdeu o binding de Durable Object e o bloco de
+  `migrations`. Ganhou instruções para `INGEST_TOKEN` (via
+  `wrangler secret put` em produção, ou `worker/.dev.vars` localmente).
+
+### Vantagem inesperada: desenvolvimento local ficou mais simples
+
+Sem Durable Object, `wrangler dev` (modo local, sem `--remote`) funciona
+para tudo — não há mais nenhuma dependência de conta paga da Cloudflare,
+nem para desenvolvimento nem para deploy final (`wrangler deploy`
+funciona em conta gratuita agora). O bug do modo local que motivou a
+tentativa de `--remote` na conversa anterior deixou de ser relevante,
+porque o Worker nunca mais tenta abrir um WebSocket outbound sozinho —
+isso agora é 100% responsabilidade do connector, rodando em Node.js de
+verdade.
+
+### Testes
+
+Os 33 testes de `binance-mapper`/`trade-sequence-tracker`/`backoff`
+migraram junto para `connector/src/__tests__/`, com a asserção de URL
+corrigida para `wss://`. O worker perdeu esses 33 testes (não fazem mais
+sentido nele) e ganhou 3 novos para `countRange`/`latestTrade`. Total:
+**163 testes no worker + 33 no connector = 196 testes**. Type-check
+limpo nos três projetos (worker, connector, frontend). Build de
+produção do frontend limpo. `wrangler deploy --dry-run` do worker
+empacotou sem erros e **sem nenhum binding de Durable Object listado**
+(confirmação de que a remoção foi completa).
+
+### Pendência nova desta migração
+
+- **O connector precisa ficar rodando manualmente** (`npm start` em
+  `connector/`) — ele não é gerenciado pela Cloudflare, então cair
+  (fechar o terminal, reiniciar o PC) para a coleta de dados até alguém
+  rodar de novo. Para produção de verdade, isso precisaria virar um
+  serviço com restart automático (systemd, PM2, Docker com
+  `restart: always`, ou hospedado em algo como Fly.io/Railway com
+  supervisão nativa) — não implementado aqui, fica como próximo passo
+  explícito.
+- **Autenticação do ingest é só um token compartilhado simples** — sem
+  rotação, sem rate limiting dedicado além do limite geral por IP.
+  Suficiente para uso pessoal, não para múltiplos operadores.
+
+## 36. Hospedagem 24/7 do connector: Railway
+
+Pesquisado em agosto de 2026: **Fly.io e Railway não têm mais planos
+gratuitos garantidos para sempre** — ambos mudaram a política nos
+últimos anos. Decisão: **Railway**, porque depois do trial de 30 dias
+ele cai para um "Free Plan" contínuo de US$1/mês de crédito sem exigir
+cartão, e o connector é leve o suficiente para provavelmente caber
+nisso. Fly.io só oferece 2h/7 dias de trial para contas novas, depois
+exige cartão incondicionalmente — descartado.
+
+**Isso é uma aposta calculada, não uma garantia.** Documentado
+explicitamente em `connector/README.md`, com passo a passo de deploy.
+Se a política do Railway mudar de novo, ou se o uso ultrapassar o
+crédito gratuito em algum mês, o usuário precisa monitorar o painel de
+billing — não há como este projeto garantir uma política de terceiros
+que já mudou várias vezes em poucos anos.
+
+`tsx` foi movido de `devDependencies` para `dependencies` no
+`connector/package.json` para garantir que o Railway (que via de regra
+só instala dependências de produção no ambiente de execução) consiga
+rodar o TypeScript diretamente sem um passo de build separado — evita
+também a armadilha comum de ESM exigir extensão `.js` explícita em
+imports relativos quando se compila com `tsc` e roda com `node` puro.
+
+
+## 37. Sinais operáveis + robô de execução (Binance USDⓈ-M Futures)
+
+### Repositórios de referência — o que foi aproveitado e o que foi descartado
+
+| Repositório | Veredito | Uso |
+|---|---|---|
+| binance/binance-connector-js (v38, `derivatives-trading-usds-futures`) | Fonte oficial | Endpoints, assinatura HMAC, enums. Confirmou que STOP_MARKET/TAKE_PROFIT_MARKET agora vão para `POST /fapi/v1/algoOrder` (`algoType=CONDITIONAL`, `triggerPrice`), e não mais para `/fapi/v1/order`. |
+| binance-exchange/binance-official-api-docs | Oficial, mas **arquivado** (só Spot) | Vetor de teste da assinatura HMAC usado nos testes. |
+| binance/binance-connector-python, sammchardy/python-binance, ccxt/binance-python | Bibliotecas | Conferência cruzada de parâmetros e códigos de erro (-2021, -1021, -4046). |
+| binance/binance-web3-connector-js, binance-exchange/binacpp | Fora do escopo | Web3 / C++ antigo de Spot — nada aplicável a Futuros. |
+| chrisleekr/binance-trading-bot | Bot Spot maduro | Ideia de arredondar quantidade sempre para BAIXO (implementado do zero com BigInt). |
+| yasinkuyu/binance-trader | Bot antigo | Bug clássico de precisão por float (-1111) — motivou `decimal.ts`. |
+| ccxt/binance-trade-bot | Bot de rotação Spot | Estratégia não aplicável a Futuros. |
+| Drakkar-Software/OctoBot | Framework grande (GPL-3) | Só referência conceitual (modos papel/real); nenhum código copiado. |
+| Ueliton32/robo-trade | **Sem licença** | Ideias das estratégias e dos circuit breakers, **reescritas do zero** (nenhum código copiado). A estratégia "EMA20 pullback" foi omitida porque o próprio autor documentou expectância negativa. |
+| V2525/VIP-LOBO, V2525/LOBO-INFINITY-AI-PRO | **Descartados — suspeitos** | Prometem ganho garantido e pedem chaves de API/credenciais; padrão típico de golpe. Nada foi usado. **Não rode esses projetos com suas chaves.** |
+
+### Desenho
+
+- `connector/src/signals/` — 5 detectores (rompimento de range, varredura
+  de liquidez, funding extremo, reversão por capitulação, compressão de
+  volatilidade). Decidem só em candle FECHADO; alvo é sempre múltiplo do
+  risco real (2R; capitulação 1,5R).
+- `connector/src/backtest/` — backtest com dados reais da Binance,
+  entrada na abertura do candle seguinte, stop antes do alvo no mesmo
+  candle, taxas + slippage (com slippage extra em saída por stop),
+  divisão cronológica 60/40. **Elegibilidade**: ≥ 30 operações na
+  validação, PF ≥ 1,10 e expectância positiva nas duas metades.
+  `npm run backtest` no connector gera `eligibility-report.json`.
+- `connector/src/bot/` — robô com modos `paper` (preços reais, sem
+  ordens), `testnet` e `live`. Só opera combinações elegíveis.
+  Dimensionamento por risco fixo (padrão 0,5% do saldo, já reservando
+  ~0,14% de custos), alavancagem como consequência (máx. 10x, padrão 3x),
+  margem isolada, One-way Mode obrigatório.
+- Travas: perda diária, operações/dia, pausa após perda, 1 posição por
+  vez, kill switch — restauradas da própria Binance após reinício.
+- Eventos → `POST /api/ingest/bot-events` (token) → D1 `bot_events` →
+  `GET /api/bot/events` → painel "Robô e sinais" + banner de alerta
+  crítico no frontend.
+
+### Execução protegida (revisada por uma revisão independente)
+
+1. Antes de entrar: símbolo zerado e sem ordens condicionais órfãs
+   (uma `closePosition` antiga fecharia a posição nova).
+2. Entrada a mercado com `newClientOrderId` determinístico; erro de rede,
+   5xx ou 408 = estado desconhecido → **nunca reenvia**.
+3. Stop `closePosition` (MARK_PRICE, priceProtect) **imediatamente**,
+   antes até de confirmar a posição.
+4. Posição real lida com novas tentativas; a decisão vem sempre da
+   posição, nunca do status da ordem.
+5. Sem stop → fechamento a mercado na hora (reduceOnly, quantidade em
+   texto exato). Posição ilegível → alerta crítico e símbolo bloqueado.
+6. Alvo que já foi ultrapassado (-2021) → realiza a mercado na hora.
+7. A cada ciclo: stop desta operação conferido pelo prefixo do
+   `clientAlgoId`; recolocado se sumiu; posições que o bot não abriu
+   bloqueiam o símbolo (alerta crítico).
+8. Resultado vem de `/fapi/v1/income`; se a Binance ainda não publicou,
+   usa estimativa conservadora (perda no stop + taxas) marcada como
+   ESTIMADA.
+9. Relógio: offset do servidor, ressincronização a cada 30 min e uma
+   nova tentativa em -1021; 429/418 pausam todas as chamadas pelo
+   `Retry-After`.
+
+### Bugs encontrados pela revisão independente e corrigidos
+
+- Arredondamento: `toFixed(12)` fazia `floorToStep(64000.7, "0.1")`
+  virar `64000.6` (um tick a menos). Corrigido com a representação
+  decimal mais curta + expansão de notação científica; teste de
+  propriedade com 200 mil valores.
+- Erro de rede após a entrada deixava a posição sem stop e fora do
+  controle do bot. Corrigido pela nova ordem acima.
+- Ordens condicionais órfãs, 408 tratado como recusa, ausência de
+  isolamento de erro por par, travas zeradas no reinício, custos fora do
+  orçamento de risco, saída por stop otimista no backtest — corrigidos.
+
+### Limitações honestas
+
+- **Nada foi executado contra a Binance real a partir deste ambiente**
+  (sem rede para a Binance aqui). Testes usam uma Binance falsa que
+  reproduz o contrato oficial. Comece em `paper`, depois `testnet`.
+- Elegibilidade no backtest **não garante resultado futuro**. Testar
+  muitas combinações e escolher as aprovadas tem viés de seleção; a
+  divisão 60/40 reduz, mas não elimina, esse viés.
+- Em `testnet`, os candles vêm da testnet, mas a elegibilidade é medida
+  com dados reais de produção — os preços da testnet podem divergir.
+- Funding não é descontado no backtest (operações curtas; subestima o
+  custo das mais longas).
+
+## 38. Revisão com fontes externas (out/2026)
+
+### Bug crítico encontrado: URL do WebSocket legada
+
+A Binance dividiu os WebSockets de Futuros em três rotas — `/public`
+(livro de ofertas), `/market` (aggTrade, kline, markPrice, ticker) e
+`/private` (dados da conta). As URLs antigas (`wss://fstream.binance.com/ws/...`)
+foram desativadas para dados de mercado em **2026-04-23**: a conexão
+ainda abre, mas **nenhum trade chega**. Era exatamente o sintoma
+"CONNECTED com 0 trades" visto nos testes locais.
+
+- Corrigido para `wss://fstream.binance.com/market/ws/<símbolo>@aggTrade`
+  (`FUTURES_MARKET_WS_BASE` em `connector/src/binance-mapper.ts`),
+  conferido no aviso oficial e nos testes do python-binance.
+- `BINANCE_WS_BASE` permite trocar a base sem mexer no código.
+- O connector agora registra um ERRO explícito se 3 conexões seguidas
+  abrirem sem entregar nenhum trade, e o backoff só zera depois do
+  primeiro trade real (não mais ao abrir a conexão).
+
+### Elegibilidade mais exigente (qualidade da evidência)
+
+Novo critério: o limite inferior do intervalo de confiança unilateral
+de 90% da expectância na validação precisa ser > 0
+(média − 1,2816·dp/√n). Barra estratégias cuja média positiva é
+pequena demais para a dispersão e o tamanho da amostra. O relatório e o
+painel mostram "E[R] mín. 90%" e o número de combinações testadas
+(viés de múltiplos testes — Bailey & López de Prado, "The Probability
+of Backtest Overfitting").
+
+### Mensagens de erro da Binance explicadas
+
+-1021, -1111, -2019, -2021, -4045 (limite de 10 ordens condicionais por
+símbolo), -4046 e -4120 (ordem condicional enviada ao endpoint antigo —
+a migração de 2025-12-09 que quebrou freqtrade, nautilus_trader e
+outros) ganharam explicação em português na própria mensagem.
+
+### Conferido e mantido
+
+- `closePosition=true` continua aceito em `POST /fapi/v1/algoOrder`
+  (documentação oficial). Um guia de terceiros afirma o contrário — a
+  documentação oficial prevalece.
+- `algoOrder` conta no limite de ORDENS (10 s / 1 min), peso de IP 0.
+  O robô coloca no máximo 2 por entrada.
+
+### Próximos passos possíveis (não implementados)
+
+- User Data Stream (`/private`, eventos `ORDER_TRADE_UPDATE` e
+  `ALGO_UPDATE`) para detectar fechamento em tempo real em vez de
+  consultar a cada 20 s. Hoje o stop já fica na Binance; o ganho seria
+  registrar o resultado mais rápido.
+- Open interest / long-short ratio como filtros: a Binance só guarda
+  cerca de 30 dias desses históricos, curto demais para o backtest de
+  90 dias exigido pela elegibilidade — por isso ficaram de fora.
+
+## 39. Memória de padrões de vela + editor do robô
+
+### Pedido e decisão honesta
+
+Pedido: acerto acima de 90% sem tornar as entradas impossíveis. A taxa de
+acerto depende do alvo (com stop de 1R e custo ~0,1R, empatar exige ~55%
+com alvo 1R, ~73% com 0,5R, ~88% com 0,25R). Então o sistema deixa o
+usuário escolher a taxa mínima e o perfil, mas só emite sinal quando o
+padrão também (a) tem amostra, (b) tem mínimo provável acima do empate e
+(c) tem resultado médio positivo após custos. Nunca "acerto alto com
+prejuízo".
+
+### Peças
+
+- `connector/src/signals/candle-patterns.ts` — 13 padrões com regras
+  determinísticas; um por direção por candle (o mais específico).
+- `connector/src/patterns/features.ts` — contexto em faixas (tendência,
+  RSI, volatilidade, volume, posição no range, funding), causal (teste
+  de truncamento).
+- `connector/src/patterns/memory.ts` — ocorrências com a maior excursão
+  a favor ANTES do stop (pior caso no candle do stop, gap na abertura),
+  resultado para qualquer alvo, Wilson, empate, filtro, walk-forward e
+  elegibilidade (≥ 30 operações, PF ≥ 1,1, limite inferior de E[R] > 0).
+- `connector/src/patterns/engine.ts` — memória viva: histórico real ao
+  iniciar, candle a candle depois; buraco na série → recarrega. Teste
+  prova: histórico inteiro de uma vez = candles chegando um a um.
+- Worker: `pattern_occurrences` (salva tudo, chave única), `bot_settings`,
+  `GET /api/patterns/stats` (agregação em SQL, testada em SQLite real),
+  `GET/PUT /api/bot/settings` (PUT com `ADMIN_TOKEN`, diferente do
+  `INGEST_TOKEN`). Requisições autenticadas do connector não entram no
+  limite de requisições por IP.
+- Frontend: painel "Padrões de vela e sinais de entrada" (sinais, padrões
+  vistos, calibração por limiar com acerto prometido × realizado, tabela
+  de padrões salvos) e "Editar robô".
+
+### Fronteira de segurança
+
+O painel muda só a SELEÇÃO de sinais. Modo, risco, alavancagem, perda
+diária e chaves continuam no `.env`. Operar sinais da memória em
+testnet/real exige `PATTERN_TRADING_ALLOWED=true` no `.env` além do botão.
+
+### Prova contra autoengano
+
+Teste com passeio aleatório (gerador mulberry32, 4 sementes, 180 dias de
+1h): a memória "encontra" padrões que prometem ~72% de acerto, mas fora
+da amostra entregam bem menos — e nenhum perfil é liberado. Uma série
+com estrutura de verdade é liberada. É o comportamento desejado: o filtro
+separa padrão de sorte.
+
+### Limites
+
+- O contexto é discreto; mais indicadores = assinaturas mais raras.
+- Escolher o limiar olhando a tabela de calibração é uma forma leve de
+  otimização — por isso o painel mostra prometido × realizado.
+- Primeira carga grava ~15–20 mil ocorrências por par no D1 (cabe no
+  plano grátis; reenvios são ignorados pela chave única).
+- Nada disso foi executado contra a Binance real daqui.
+
+## 40. Auditoria de out/2026 — mudanças de arquitetura
+
+Relatório completo em `docs/AUDITORIA-2026-10.md`. Mudanças estruturais:
+
+1. **Barras de 1 minuto em vez de negócios no D1.** O connector agrega
+   (`connector/src/bars/aggregator.ts`) e envia para
+   `POST /api/ingest/:symbol/bars`. A tabela `minute_bars` é `WITHOUT ROWID`
+   (1 linha por gravação). `minute-bars-core.ts` existe idêntico nas duas
+   pontas (teste de igualdade). A rota antiga de negócios responde 410.
+2. **Análise pronta.** No fechamento de cada minuto o Worker roda os
+   engines sobre os últimos 60 minutos, guarda o resumo em `response_cache`
+   e grava o sinal do Confluence Score (configuração fixa). O GET só lê.
+   Parâmetros personalizados continuam disponíveis (até 6 h), sem gravar sinal.
+3. **Só candles fechados no score.** `latestCandle` = último minuto fechado;
+   `formingCandle` = minuto em andamento (informativo). Eventos de
+   absorção/exaustão só dos últimos 15 minutos; teto por grupo de fatores.
+4. **Sem D1 em produção = 503.** Memória só em `localhost` ou com
+   `ALLOW_MEMORY_STORE=true` (testes).
+5. **Vigilância de posições** no robô (`GuardTicket`/`guard`), aprovação
+   estável da memória (0/−7/−14 dias), encolhimento + Wilson 95%, stop
+   mínimo da memória (1,2 ATR / 0,6%), acerto = líquido positivo.
+6. **Painel**: cliente HTTP único (`frontend/src/lib/api.ts`) com tempo
+   limite, `Retry-After`, pausa com aba escondida e `READ_TOKEN` opcional;
+   `usePolling`; formatação pt-BR (`lib/format.ts`); proteção de erro por seção.
+7. Retenção automática (no fechamento do minuto 0 de cada hora): barras 8
+   dias, sinais 120, eventos 45, ocorrências 400, cache 1 dia.

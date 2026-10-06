@@ -13,16 +13,41 @@ precisa ser confirmado com suas próprias mãos antes de ir ao ar.
       + rota `GET /api/analysis/:symbol/summary`.
 - [x] ~~Conectar a interface aos dados reais~~ — feito: `Level2Context` e
       `Level3Detail` agora consomem o resumo de análise real.
+- [x] ~~Depender de Durable Objects (plano pago)~~ — removido. A conexão
+      real com a Binance agora roda em `connector/` (Node.js, fora da
+      Cloudflare). O Worker é 100% sem estado e funciona no plano Free.
+- [ ] **Publicar o connector no Railway** (ver `connector/README.md` para
+      o passo a passo) — hoje ele só roda se você deixar o terminal
+      aberto manualmente. **Ressalva importante:** o plano gratuito do
+      Railway não é garantido para sempre (nem o do Fly.io é) — monitore
+      o painel de billing de vez em quando.
 - [ ] **Criar o banco D1 de verdade** na sua conta Cloudflare
       (`wrangler d1 create` + `wrangler d1 execute --file=schema.sql` +
       preencher `database_id` em `wrangler.toml`). Até lá, o sistema
       funciona com um fallback em memória que não sobrevive a reinícios.
-- [ ] **Rodar `wrangler dev` com rede real** para validar a conexão ao
-      vivo com a Binance e conferir que o `/api/analysis/BTCUSDT/summary`
-      realmente preenche Volume Profile/Order Flow/etc. depois de
-      acumular trades reais.
-- [ ] Deploy real (`wrangler deploy`, sem `--dry-run`) em uma conta
-      Cloudflare de verdade.
+- [ ] **Manter o connector rodando continuamente** — hoje é um processo
+      manual (`npm start`); sem supervisão (systemd/PM2/Docker), ele
+      para se o terminal fechar ou o PC reiniciar.
+- [ ] Deploy real do Worker (`wrangler deploy`, sem `--dry-run`) — agora
+      possível em conta Cloudflare **gratuita**, já que não há mais
+      Durable Objects.
+
+## Robô de execução (antes de usar dinheiro real)
+
+- [ ] Rodar `wrangler d1 execute ... --file=./schema.sql` de novo (tabela `bot_events`).
+- [ ] `npm run backtest` no connector e ler o relatório (n, PF, E[R]).
+- [ ] Alguns dias em `TRADING_MODE=paper` acompanhando o painel.
+- [ ] Testnet com chaves da testnet.binancefuture.com: confirmar entrada,
+      stop e alvo aparecendo na Binance, e o fechamento registrado.
+- [ ] Chave real só com Reading + Futures, **sem Withdrawals**, restrita
+      ao IP, de preferência numa subconta.
+- [ ] Conta em One-way Mode; Railway na região EU West (Amsterdã).
+- [ ] Testar o kill switch (`BOT_KILL_SWITCH=true`) antes de precisar.
+- [ ] Rodar o `schema.sql` de novo (tabelas `pattern_occurrences` e `bot_settings`).
+- [ ] Criar a senha do painel: `npx wrangler secret put ADMIN_TOKEN` (diferente do INGEST_TOKEN).
+- [ ] Antes de ligar "o robô também opera" na memória: conferir a tabela de
+      calibração — o acerto REALIZADO (não o prometido) e o E[R] positivos,
+      com n ≥ 30, no perfil escolhido.
 
 ## Segurança e resiliência (auditados nesta etapa, mas exigem confirmação em produção)
 
@@ -56,6 +81,19 @@ precisa ser confirmado com suas próprias mãos antes de ir ao ar.
       candle" — os trades brutos (tick-by-tick) já estão disponíveis e
       poderiam resolver isso com precisão real, em vez de assumir o pior
       caso.
+
+## Antes de usar dinheiro real (auditoria out/2026)
+
+- [ ] `GET /api/health` do Worker responde `"database": "d1"`.
+- [ ] Painel mostra "Ao vivo" com o connector no Railway (EU West).
+- [ ] 1–2 semanas em papel sem alertas críticos.
+- [ ] Testnet (Demo Trading): conferir na Binance que TODA entrada recebe
+      stop e alvo; desligar o connector no meio de uma posição e religar —
+      o robô deve reassumir a posição (alerta "recuperada após reinício").
+- [ ] Abrir uma posição manual na testnet: o robô deve colocar o stop de
+      emergência e bloquear o símbolo até ela fechar.
+- [ ] `READ_TOKEN` definido no Worker.
+- [ ] Chave real: só Reading + Futures, IP restrito, sub-conta, One-way Mode.
 
 ## Regras absolutas do projeto (não negociáveis, válidas para sempre)
 

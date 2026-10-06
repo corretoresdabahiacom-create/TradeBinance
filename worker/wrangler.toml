@@ -1,35 +1,29 @@
-name = "market-analysis-worker"
+name = "trade-binance-worker"
 main = "src/index.ts"
-compatibility_date = "2024-08-21"
+compatibility_date = "2024-09-23"
 
-# Durable Object: gateway persistente de dados de mercado (1 por símbolo).
-# Implementado na Etapa 2 — ainda não codificado.
-[[durable_objects.bindings]]
-name = "MARKET_DATA_GATEWAY"
-class_name = "MarketDataGateway"
+# Trade Binance — Worker 100% sem estado (sem Durable Objects, plano Free).
+# A conexão com a Binance roda no connector (../connector, Node.js no
+# Railway), que envia barras de 1 minuto para POST /api/ingest/:symbol/bars.
 
-[[migrations]]
-tag = "v1"
-new_classes = ["MarketDataGateway"]
+# ── Banco D1 (OBRIGATÓRIO em produção) ───────────────────────────────────
+# 1. npx wrangler d1 create trade-binance-db
+# 2. Cole abaixo o database_id que o comando mostrar.
+# 3. npx wrangler d1 execute trade-binance-db --remote --file=./schema.sql
+# Sem o banco, o Worker publicado responde 503 com a explicação (de
+# propósito: memória em vários servidores daria dados diferentes para o
+# connector e para o painel). Em `wrangler dev` (localhost) ele funciona
+# com memória para testes rápidos.
+[[d1_databases]]
+binding = "DB"
+database_name = "trade-binance-db"
+database_id = "COLE-AQUI-O-DATABASE-ID"
 
-# D1: armazenamento real de trades (ver worker/schema.sql). Enquanto este
-# binding estiver comentado, o gateway usa um fallback em memória
-# (InMemoryTradeStore) — funciona para testar o pipeline via `wrangler dev`,
-# mas os dados somem a cada reinício. Para persistência real:
-#   1. wrangler d1 create market-analysis-db
-#   2. wrangler d1 execute market-analysis-db --file=./schema.sql
-#   3. Copiar o database_id retornado para baixo e descomentar este bloco.
-# [[d1_databases]]
-# binding = "DB"
-# database_name = "market-analysis-db"
-# database_id = "<preencher-com-o-id-retornado-por-wrangler-d1-create>"
+# ── Segredos (nunca neste arquivo) ───────────────────────────────────────
+#   npx wrangler secret put INGEST_TOKEN   (mesmo valor no connector)
+#   npx wrangler secret put ADMIN_TOKEN    (diferente; edita o robô no painel)
+#   npx wrangler secret put READ_TOKEN     (opcional; protege a leitura do painel)
+# Local: arquivo worker/.dev.vars (ignorado pelo git) com as mesmas linhas.
 
-# R2: dump bruto append-only dos trades reais, para replay/auditoria.
-# [[r2_buckets]]
-# binding = "RAW_TRADES"
-# bucket_name = "market-analysis-raw-trades"
-
-# KV: snapshot leve do estado atual (status da conexão, último preço real).
-# [[kv_namespaces]]
-# binding = "STATE_KV"
-# id = "<preencher-apos-etapa-2>"
+[vars]
+ALLOWED_SYMBOLS = "BTCUSDT"

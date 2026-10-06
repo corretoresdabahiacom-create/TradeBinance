@@ -1,0 +1,22 @@
+{
+  "name": "trade-binance-connector",
+  "private": true,
+  "version": "0.0.0",
+  "type": "module",
+  "scripts": {
+    "start": "tsx src/connector.ts",
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit",
+    "backtest": "tsx src/backtest/cli.ts"
+  },
+  "dependencies": {
+    "ws": "^8.18.0",
+    "tsx": "^4.16.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.5.0",
+    "@types/ws": "^8.5.12",
+    "typescript": "^5.5.3",
+    "vitest": "^2.0.5"
+  }
+}

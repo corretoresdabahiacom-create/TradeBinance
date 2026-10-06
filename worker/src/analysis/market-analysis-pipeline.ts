@@ -1,5 +1,6 @@
 import type { MarketTrade } from "../types/market-data";
-import { buildVolumeProfile, type VolumeProfileResult } from "../engines/volume-profile/volume-profile-engine";
+import { buildVolumeProfile, buildVolumeProfileFromLevels, type VolumeProfileResult } from "../engines/volume-profile/volume-profile-engine";
+import { candlesFromBars, levelsFromBars, type MinuteBar } from "../engines/bars/minute-bars";
 import { buildOrderFlowCandles, type OrderFlowCandle } from "../engines/order-flow/order-flow-engine";
 import { detectImbalance, type ImbalanceResult, type ImbalanceConfig } from "../engines/imbalance/imbalance-engine";
 import { detectAbsorptionEvents, type AbsorptionEvent, type AbsorptionConfig } from "../engines/absorption-exhaustion/absorption-engine";
@@ -40,7 +41,10 @@ export interface MarketAnalysisSummary {
   currentPrice: number | null;
   volumeProfile: VolumeProfileResult | null;
   orderFlowCandles: OrderFlowCandle[];
+  /** Último candle FECHADO (o score usa este — o candle em formação distorce delta e volume relativo). */
   latestCandle: OrderFlowCandle | null;
+  /** Candle ainda em formação (informativo; não entra no score). */
+  formingCandle: OrderFlowCandle | null;
   imbalance: ImbalanceResult | null;
   absorptionEvents: AbsorptionEvent[];
   exhaustionEvents: ExhaustionEvent[];
@@ -65,6 +69,7 @@ function emptySummary(symbol: string, windowFromMs: number, windowToMs: number, 
     volumeProfile: null,
     orderFlowCandles: [],
     latestCandle: null,
+    formingCandle: null,
     imbalance: null,
     absorptionEvents: [],
     exhaustionEvents: [],
@@ -98,30 +103,83 @@ export function runFullAnalysisPipeline(
   currentPrice: number | null,
   windowFromMs: number,
   windowToMs: number,
-  config: FullAnalysisConfig
+  config: FullAnalysisConfig,
+  nowMs: number = windowToMs
 ): MarketAnalysisSummary {
   if (trades.length === 0) {
     return emptySummary(symbol, windowFromMs, windowToMs, "Nenhum trade real disponível no período selecionado.");
   }
-
   const warnings: string[] = [];
-
   let volumeProfile: VolumeProfileResult | null = null;
   try {
     volumeProfile = buildVolumeProfile(trades, { binSize: config.binSize });
   } catch (err) {
     warnings.push(`Volume Profile Engine falhou: ${errorMessage(err)}`);
   }
-
   let orderFlowCandles: OrderFlowCandle[] = [];
   try {
-    orderFlowCandles = buildOrderFlowCandles(trades, {
-      windowMs: config.windowMs,
-      resetMode: { kind: "never" },
-    });
+    orderFlowCandles = buildOrderFlowCandles(trades, { windowMs: config.windowMs, resetMode: { kind: "never" } });
   } catch (err) {
     warnings.push(`Order Flow Engine falhou: ${errorMessage(err)}`);
   }
+  return runAnalysisCore(symbol, volumeProfile, orderFlowCandles, trades.length, currentPrice, windowFromMs, windowToMs, config, nowMs, warnings);
+}
+
+/**
+ * Mesma análise a partir de barras de 1 minuto (o que o D1 guarda). O
+ * resultado é o mesmo do cálculo a partir dos negócios (teste de
+ * equivalência em market-analysis-pipeline.test.ts).
+ */
+export function runAnalysisFromBars(
+  symbol: string,
+  bars: MinuteBar[],
+  currentPrice: number | null,
+  windowFromMs: number,
+  windowToMs: number,
+  config: FullAnalysisConfig,
+  nowMs: number = windowToMs
+): MarketAnalysisSummary {
+  if (bars.length === 0) {
+    return emptySummary(symbol, windowFromMs, windowToMs, "Nenhum dado real disponível no período selecionado.");
+  }
+  const warnings: string[] = [];
+  let volumeProfile: VolumeProfileResult | null = null;
+  try {
+    volumeProfile = buildVolumeProfileFromLevels(levelsFromBars(bars), { binSize: config.binSize });
+  } catch (err) {
+    warnings.push(`Volume Profile Engine falhou: ${errorMessage(err)}`);
+  }
+  let orderFlowCandles: OrderFlowCandle[] = [];
+  try {
+    orderFlowCandles = candlesFromBars(bars, config.windowMs);
+  } catch (err) {
+    warnings.push(`Order Flow Engine falhou: ${errorMessage(err)}`);
+  }
+  const trades = bars.reduce((a, b) => a + b.tradeCount, 0);
+  return runAnalysisCore(symbol, volumeProfile, orderFlowCandles, trades, currentPrice, windowFromMs, windowToMs, config, nowMs, warnings);
+}
+
+/** Quantos candles fechados contam como "recentes" para eventos (absorção/exaustão) no score. */
+export const RECENT_EVENT_CANDLES = 15;
+
+function runAnalysisCore(
+  symbol: string,
+  volumeProfile: VolumeProfileResult | null,
+  allCandles: OrderFlowCandle[],
+  tradesAnalyzed: number,
+  currentPrice: number | null,
+  windowFromMs: number,
+  windowToMs: number,
+  config: FullAnalysisConfig,
+  nowMs: number,
+  warnings: string[]
+): MarketAnalysisSummary {
+  // Só candles FECHADOS entram nos engines e no score. O candle em formação
+  // tem volume parcial (ex.: 5% da média no 3º segundo do minuto) e
+  // distorceria delta, volume relativo e os eventos.
+  const last = allCandles[allCandles.length - 1];
+  const formingCandle = last && last.windowEnd > nowMs ? last : null;
+  const orderFlowCandles = formingCandle ? allCandles.slice(0, -1) : allCandles;
   const latestCandle = orderFlowCandles.length > 0 ? orderFlowCandles[orderFlowCandles.length - 1] : null;
 
   // --- Thresholds adaptativos (achado de auditoria corrigido) ---
@@ -136,7 +194,7 @@ export function runFullAnalysisPipeline(
   if (config.useAdaptiveThresholds && orderFlowCandles.length > 0) {
     let adaptive: AdaptiveThresholds | null = null;
     try {
-      adaptive = deriveAdaptiveThresholds(orderFlowCandles);
+      adaptive = deriveAdaptiveThresholds(orderFlowCandles, volumeProfile?.levels ?? []);
     } catch (err) {
       warnings.push(`Cálculo de thresholds adaptativos falhou, usando valores fixos: ${errorMessage(err)}`);
     }
@@ -204,14 +262,16 @@ export function runFullAnalysisPipeline(
     volatilityAtrPct = vol.averageTrueRangePct;
     if (volatilityAtrPct !== null) {
       warnings.push(
-        `Volatilidade recente (ATR%): ${volatilityAtrPct.toFixed(3)}% por candle — informativo, não usado no score.`
+        `Volatilidade recente (ATR%): ${volatilityAtrPct.toLocaleString("pt-BR", { maximumFractionDigits: 3 })}% por minuto — informativo, não usado no score.`
       );
     }
   } catch (err) {
     warnings.push(`Volatility Engine falhou: ${errorMessage(err)}`);
   }
 
-  const effectivePrice = currentPrice ?? latestCandle?.close ?? null;
+  const effectivePrice = currentPrice ?? formingCandle?.close ?? latestCandle?.close ?? null;
+  const recentFrom =
+    orderFlowCandles.length > RECENT_EVENT_CANDLES ? orderFlowCandles[orderFlowCandles.length - RECENT_EVENT_CANDLES].windowStart : -Infinity;
 
   // --- HVN/LVN (achado de auditoria corrigido: calculados mas nunca usados) ---
   // Adicionados como avisos informativos, não como fator de score: a
@@ -224,7 +284,7 @@ export function runFullAnalysisPipeline(
     );
     if (nearHvn !== undefined) {
       warnings.push(
-        `Preço próximo a um HVN (nível de alto volume) em ${nearHvn} — historicamente pode agir como suporte ou resistência, dependendo da direção de aproximação.`
+        `Preço próximo a um HVN (nível de alto volume) em ${nearHvn.toLocaleString("pt-BR")} — historicamente pode agir como suporte ou resistência, dependendo da direção de aproximação.`
       );
     }
     const nearLvn = volumeProfile.lvnPrices.find(
@@ -232,7 +292,7 @@ export function runFullAnalysisPipeline(
     );
     if (nearLvn !== undefined) {
       warnings.push(
-        `Preço em uma região de baixo volume (LVN) em ${nearLvn} — historicamente associada a deslocamento de preço mais rápido.`
+        `Preço em uma região de baixo volume (LVN) em ${nearLvn.toLocaleString("pt-BR")} — historicamente associada a deslocamento de preço mais rápido.`
       );
     }
   }
@@ -251,8 +311,10 @@ export function runFullAnalysisPipeline(
           cumulativeDelta: latestCandle?.cumulativeDelta ?? 0,
           relativeVolume,
           imbalanceZones: imbalance?.zones ?? [],
-          absorptionEvents,
-          exhaustionEvents,
+          // Só eventos dos últimos candles fechados: um evento de 20 h atrás perto do preço não é contexto atual.
+          absorptionEvents: absorptionEvents.filter((e) => e.timestamp >= recentFrom),
+          exhaustionEvents: exhaustionEvents.filter((e) => e.timestamp >= recentFrom),
+          binSize: config.binSize,
           marketStructureDirection: marketStructure?.finalDirection ?? "neutral",
           lastStructuralEventType:
             marketStructure && marketStructure.events.length > 0
@@ -273,11 +335,12 @@ export function runFullAnalysisPipeline(
     generatedAt: Date.now(),
     windowFromMs,
     windowToMs,
-    tradesAnalyzed: trades.length,
+    tradesAnalyzed,
     currentPrice: effectivePrice,
     volumeProfile,
     orderFlowCandles,
     latestCandle,
+    formingCandle,
     imbalance,
     absorptionEvents,
     exhaustionEvents,

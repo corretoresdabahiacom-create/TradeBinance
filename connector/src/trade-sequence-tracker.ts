@@ -1,4 +1,4 @@
-import type { DetectedGap } from "../types/market-data";
+import type { DetectedGap } from "./types";
 
 export interface SequenceResult {
   /** true se o trade deve ser processado (não é duplicado nem fora de ordem). */

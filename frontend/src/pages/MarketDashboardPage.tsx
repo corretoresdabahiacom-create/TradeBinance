@@ -1,28 +1,59 @@
+import { useState } from "react";
 import { useGatewayDiagnostics } from "../hooks/useGatewayDiagnostics";
 import { useMarketAnalysis } from "../hooks/useMarketAnalysis";
 import { Level1Summary } from "../components/Level1Summary";
 import { Level2Context } from "../components/Level2Context";
 import { Level3Detail } from "../components/Level3Detail";
+import { BotCriticalBanner } from "../components/BotPanel";
+import { SectionBoundary } from "../components/ErrorBoundary";
+import { useBotEvents } from "../hooks/useBotEvents";
+import { HelpButton, HelpLink, HelpProvider } from "../help/HelpContext";
+import { getReadToken, setReadToken, WORKER_URL_ERROR } from "../lib/api";
+import { fmtTime } from "../lib/format";
 
 interface MarketDashboardPageProps {
   symbol?: string;
 }
 
+/** Aparece só quando o Worker exige a senha de leitura (READ_TOKEN). */
+function ReadTokenGate() {
+  const [value, setValue] = useState(getReadToken());
+  return (
+    <form
+      className="no-data"
+      style={{ padding: "12px 14px", borderRadius: "var(--radius)", display: "flex", gap: 8, flexWrap: "wrap", alignItems: "flex-end" }}
+      onSubmit={(e) => {
+        e.preventDefault();
+        setReadToken(value.trim());
+        window.location.reload();
+      }}
+    >
+      <label style={{ display: "flex", flexDirection: "column", gap: 4, fontSize: 12, color: "var(--text)" }}>
+        Este painel é protegido. Senha de leitura (READ_TOKEN):
+        <input className="field-input" type="password" autoComplete="current-password" value={value} onChange={(e) => setValue(e.target.value)} style={{ width: 260 }} />
+      </label>
+      <button type="submit" className="btn btn-primary" disabled={!value.trim()}>
+        Entrar
+      </button>
+      <span style={{ fontSize: 11, color: "var(--text-muted)", flexBasis: "100%" }}>A senha fica guardada só neste navegador.</span>
+    </form>
+  );
+}
+
 /**
- * Dashboard completo: Nível 1 usa o WebSocket de diagnóstico (Etapa 2,
- * dado ao vivo trade a trade). Níveis 2 e 3 usam o resumo de análise
- * (Etapa "ligar aos dados reais", poll periódico via REST) — que roda os
- * 8 engines sobre trades reais armazenados. Se a amostra ainda for
- * pequena (gateway acabou de conectar), os engines retornam
- * `insufficientData`/listas vazias honestamente, e a interface reflete
- * isso em vez de inventar um valor.
+ * Painel do Trade Binance. Os dados chegam por consultas periódicas ao
+ * Worker (o connector agrega os negócios reais da Binance em barras de
+ * 1 minuto). Se uma consulta falha, o último dado bom continua na tela,
+ * marcado como antigo — nunca é substituído por valor inventado.
  */
 export function MarketDashboardPage({ symbol = "BTCUSDT" }: MarketDashboardPageProps) {
-  const { diagnostics, connectionState } = useGatewayDiagnostics(symbol);
-  const { summary, status: analysisStatus, error: analysisError } = useMarketAnalysis(symbol, 1);
+  const diag = useGatewayDiagnostics(symbol);
+  const { summary, status: analysisStatus, error: analysisError } = useMarketAnalysis(symbol);
+  const { events: botEvents, error: botError } = useBotEvents();
 
   const confluenceScore = summary?.confluence?.score ?? null;
   const direction = summary?.confluence?.direction ?? null;
+  const needsReadToken = [diag.error, analysisError, botError].some((e) => e && /senha de leitura/i.test(e));
 
   const imbalanceLabel = summary?.imbalance
     ? summary.imbalance.zones.some((z) => z.classification === "BUY_IMBALANCE")
@@ -33,51 +64,71 @@ export function MarketDashboardPage({ symbol = "BTCUSDT" }: MarketDashboardPageP
     : null;
 
   return (
-    <div
-      style={{
-        minHeight: "100%",
-        padding: "16px",
-        display: "flex",
-        flexDirection: "column",
-        gap: 12,
-        maxWidth: 960,
-        margin: "0 auto",
-      }}
-    >
-      <Level1Summary
-        symbol={symbol}
-        diagnostics={diagnostics}
-        connectionState={connectionState}
-        confluenceScore={confluenceScore}
-        direction={direction}
-      />
+    <HelpProvider>
+      <main style={{ minHeight: "100%", padding: 16, display: "flex", flexDirection: "column", gap: 12, maxWidth: 960, margin: "0 auto" }}>
+        <header style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+          <div style={{ display: "flex", flexDirection: "column", gap: 2 }}>
+            <h1 className="app-title">
+              Trade <span>Binance</span>
+            </h1>
+            <span style={{ fontSize: 12, color: "var(--text-muted)", display: "inline-flex", alignItems: "center", gap: 4 }}>
+              Análise de fluxo e robô de sinais · Binance USDⓈ-M Futures
+              <HelpLink section="barra-superior" label="barra superior e cartões" />
+            </span>
+          </div>
+          <HelpButton />
+        </header>
 
-      {analysisStatus === "error" && (
-        <div
-          className="no-data"
-          style={{ padding: "8px 12px", borderRadius: "var(--radius)", fontSize: 12 }}
-        >
-          Não foi possível buscar a análise consolidada agora ({analysisError}). Os dados de
-          preço do Nível 1 continuam ao vivo pelo WebSocket; tentando de novo automaticamente.
-        </div>
-      )}
+        {WORKER_URL_ERROR && (
+          <div role="alert" className="no-data" style={{ padding: "8px 12px", borderRadius: "var(--radius)", fontSize: 12 }}>
+            {WORKER_URL_ERROR}
+          </div>
+        )}
+        {needsReadToken && <ReadTokenGate />}
 
-      <Level2Context
-        poc={summary?.volumeProfile?.poc ?? null}
-        vah={summary?.volumeProfile?.vah ?? null}
-        val={summary?.volumeProfile?.val ?? null}
-        delta={summary?.latestCandle?.delta ?? null}
-        volume={summary?.latestCandle?.totalVolume ?? null}
-        imbalance={imbalanceLabel}
-        marketStructure={summary?.marketStructure?.finalDirection ?? null}
-      />
+        <SectionBoundary name="alertas do robô">
+          <BotCriticalBanner events={botEvents} />
+        </SectionBoundary>
 
-      <Level3Detail summary={summary} />
+        <SectionBoundary name="resumo">
+          <Level1Summary
+            symbol={symbol}
+            diagnostics={diag.diagnostics}
+            diagnosticsUpdatedAt={diag.updatedAt}
+            diagnosticsError={diag.error}
+            confluenceScore={confluenceScore}
+            direction={direction}
+            analysisStale={analysisStatus === "error"}
+          />
+        </SectionBoundary>
 
-      <footer style={{ fontSize: 11, color: "var(--text-muted)", textAlign: "center", padding: "8px 0" }}>
-        Dados de preço via Binance Futures (aggTrade). Nenhum valor exibido é simulado.
-        {summary && ` · última análise: ${new Date(summary.generatedAt).toLocaleTimeString()}`}
-      </footer>
-    </div>
+        {analysisStatus === "error" && summary && (
+          <div className="no-data" style={{ padding: "8px 12px", borderRadius: "var(--radius)", fontSize: 12 }}>
+            Não foi possível atualizar a análise agora ({analysisError}). Contexto, Score e cartões abaixo são da última análise
+            recebida ({fmtTime(summary.generatedAt)}). O painel tenta de novo sozinho.
+          </div>
+        )}
+
+        <SectionBoundary name="contexto">
+          <Level2Context
+            poc={summary?.volumeProfile?.poc ?? null}
+            vah={summary?.volumeProfile?.vah ?? null}
+            val={summary?.volumeProfile?.val ?? null}
+            delta={summary?.latestCandle?.delta ?? null}
+            volume={summary?.latestCandle?.totalVolume ?? null}
+            imbalance={imbalanceLabel}
+            marketStructure={summary?.marketStructure?.finalDirection ?? null}
+          />
+        </SectionBoundary>
+
+        <Level3Detail summary={summary} botEvents={botEvents} botError={botError} symbol={symbol} />
+
+        <footer style={{ fontSize: 11, color: "var(--text-muted)", textAlign: "center", padding: "8px 0" }}>
+          Trade Binance · dados da Binance Futures (aggTrade) agregados por minuto. Nenhum valor exibido é simulado. Não é recomendação de
+          investimento.
+          {summary && ` · análise de ${fmtTime(summary.generatedAt)}`}
+        </footer>
+      </main>
+    </HelpProvider>
   );
 }

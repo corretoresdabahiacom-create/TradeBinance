@@ -60,10 +60,17 @@ describe("deriveAdaptiveThresholds", () => {
 
     expect(result.source).toBe("adaptive");
     expect(result.imbalanceMinVolume).toBeCloseTo(30, 10);
-    expect(result.absorptionMinAggressiveVolume).toBeCloseTo(40, 10);
+    // absorção compara o volume de UM lado: lados = 4.5,5.5,9,11,13.5,16.5,18,22,22.5,27.5 → p75 = 21
+    expect(result.absorptionMinAggressiveVolume).toBeCloseTo(21, 10);
     expect(result.exhaustionMinVolume).toBeCloseTo(46, 10);
     expect(result.exhaustionMinAbsDelta).toBeCloseTo(4.6, 10);
     expect(result.absorptionMaxPriceDisplacement).toBeCloseTo(0.5, 10);
+  });
+
+  it("imbalance usa o volume dos NÍVEIS de preço (mesma grandeza que compara), não o do candle", () => {
+    const candles = [10, 20, 30, 40, 50].map((v, i) => candle(v, i, 100, 101));
+    const levels = [1, 2, 3, 4, 100].map((v, i) => ({ price: i, totalVolume: v, buyVolume: v / 2, sellVolume: v / 2, delta: 0, tradeCount: 1 }));
+    expect(deriveAdaptiveThresholds(candles, levels).imbalanceMinVolume).toBeCloseTo(3, 10);
   });
 
   it("cai para o fallback de deslocamento quando todos os candles têm deslocamento zero", () => {

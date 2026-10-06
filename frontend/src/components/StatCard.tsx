@@ -51,9 +51,7 @@ export function StatCard({ label, value, glossaryKey, valueColor }: StatCardProp
             fontFamily: "var(--font-display)",
             fontSize: 16,
             color: valueColor ?? "var(--text)",
-            whiteSpace: "nowrap",
-            overflow: "hidden",
-            textOverflow: "ellipsis",
+            overflowWrap: "anywhere",
           }}
         >
           {value}

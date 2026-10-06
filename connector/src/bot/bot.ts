@@ -1,0 +1,732 @@
+import { FuturesClient, FUTURES_PROD_URL } from "../exchange/futures-client";
+import { parseSymbolRules, type SymbolRules } from "../exchange/filters";
+import { buildEligibilityReport, comboKey, type EligibilityReport } from "../backtest/runner";
+import { DEFAULT_BACKTEST_CONFIG } from "../backtest/engine";
+import { INTERVAL_MS } from "../backtest/data";
+import { closedCandlesOnly } from "../signals/indicators";
+import { ALL_STRATEGIES, strategyById } from "../signals/strategies";
+import { loadClosedCandles, loadFundingHistory } from "../backtest/data";
+import { makeFundingLookup } from "../backtest/engine";
+import { decisionToSignal, directionLabel, PatternEngine, type PendingBase } from "../patterns/engine";
+import { SettingsSource, uploadOccurrences } from "../patterns/worker-sync";
+import { DEFAULT_SETTINGS, type BotSettings } from "../patterns/settings";
+import type { Candle, StrategySignal } from "../signals/types";
+import { redactConfig, type BotConfig } from "./config";
+import { EventReporter } from "./events";
+import { ExchangeExecutor, PaperExecutor, type CheckOutcome, type Executor, type GuardTicket, type ManagedPosition } from "./executors";
+import {
+  canOpenPosition,
+  createRiskState,
+  registerClose,
+  registerOpen,
+  rollDayIfNeeded,
+  summarizeIncomeToday,
+  utcDayKey,
+  type RiskLimits,
+  type RiskState,
+} from "./risk";
+import { planOrder } from "./sizing";
+
+const LOOP_MS = 20_000;
+/** Sinal só é aceito se o candle fechou há pouco — nunca age em candle velho (ex.: após reinício). */
+const MAX_SIGNAL_AGE_MS = 120_000;
+const ELIGIBILITY_REFRESH_MS = 24 * 3_600_000;
+const FUNDING_CACHE_MS = 10 * 60_000;
+const SETTINGS_POLL_MS = 60_000;
+const PATTERN_REPORT_MS = 60 * 60_000;
+const OCCURRENCE_UPLOAD_MS = 30_000;
+/** Combo da memória de padrões na lista de elegibilidade. */
+export const PATTERN_STRATEGY_ID = "pattern_memory";
+
+export interface WorkerLink {
+  workerUrl: string;
+  token: string;
+  fetchImpl?: typeof fetch;
+}
+
+/**
+ * Bot de sinais + execução para Binance USDⓈ-M Futures.
+ *
+ * Fluxo a cada ~20 s:
+ *   1. Vira o dia (UTC) se preciso.
+ *   2. Acompanha posições abertas (fechamento por stop/alvo, stop sumido,
+ *      tempo máximo igual ao do backtest).
+ *   3. Para cada símbolo × timeframe com candle recém-FECHADO: roda as
+ *      estratégias, publica os sinais, e só tenta operar os elegíveis.
+ *   4. Travas de risco → dimensionamento → execução protegida.
+ */
+export class TradingBot {
+  private readonly market = new FuturesClient({ baseUrl: FUTURES_PROD_URL }); // dados reais p/ backtest
+  private readonly trading: FuturesClient; // dados e ordens do modo escolhido
+  private readonly executor: Executor;
+  private readonly rules = new Map<string, SymbolRules>();
+  private readonly lastCandle = new Map<string, number>();
+  private readonly positions = new Map<string, ManagedPosition>();
+  private readonly preparedLeverage = new Map<string, number>();
+  private readonly fundingCache = new Map<string, { at: number; rate: number | undefined }>();
+  /**
+   * Fichas de vigilância: posições em estado incerto (entrada sem
+   * confirmação, stop não confirmado, posição sem dono). Cada ciclo tenta
+   * levá-las a "protegida" ou "zerada"; o símbolo fica bloqueado enquanto isso.
+   */
+  private readonly guards = new Map<string, GuardTicket>();
+  private readonly guardAlertAt = new Map<string, number>();
+  private tickInFlight: Promise<void> | null = null;
+  private eligible = new Set<string>();
+  private eligibilityAt = 0;
+  private readonly settingsSource: SettingsSource | null;
+  private readonly patterns: PatternEngine;
+  private readonly fundingHistory = new Map<string, Array<{ fundingTime: number; fundingRate: number }>>();
+  private patternEligible = new Set<string>();
+  private patternReportAt = 0;
+  private settingsAt = 0;
+  private settingsErrorAt = 0;
+  private stopRequested = false;
+  private uploadAt = 0;
+  private uploading = false;
+  private patternsReady = false;
+  private risk!: RiskState;
+  private running = false;
+  private timer: ReturnType<typeof setTimeout> | null = null;
+
+  constructor(
+    private readonly cfg: BotConfig,
+    private readonly events: EventReporter,
+    private readonly worker: WorkerLink | null = null
+  ) {
+    this.settingsSource = worker ? new SettingsSource(worker.workerUrl, worker.fetchImpl, worker.token) : null;
+    const maxDays = cfg.patternHistoryDays + 2;
+    this.patterns = new PatternEngine(
+      () => this.activeStrategies(),
+      Math.ceil((maxDays * 86_400_000) / Math.min(...cfg.intervals.map((i) => INTERVAL_MS[i])))
+    );
+    this.trading =
+      cfg.mode === "paper"
+        ? this.market
+        : new FuturesClient({
+            baseUrl: cfg.mode === "testnet" ? cfg.testnetUrl : FUTURES_PROD_URL,
+            apiKey: cfg.apiKey,
+            apiSecret: cfg.apiSecret,
+          });
+    this.executor =
+      cfg.mode === "paper"
+        ? new PaperExecutor(this.market, cfg.paperStartBalance)
+        : new ExchangeExecutor(cfg.mode, this.trading, cfg.quoteAsset);
+  }
+
+  private get limits(): RiskLimits {
+    return {
+      maxDailyLossPct: this.cfg.maxDailyLossPct,
+      maxOpenPositions: this.cfg.maxOpenPositions,
+      maxTradesPerDay: this.cfg.maxTradesPerDay,
+      cooldownAfterLossMs: this.cfg.cooldownAfterLossMs,
+      killSwitch: this.cfg.killSwitch,
+    };
+  }
+
+  private get primarySymbol(): string {
+    return this.cfg.symbols[0];
+  }
+
+  private get settings(): BotSettings {
+    return this.settingsSource?.get() ?? DEFAULT_SETTINGS;
+  }
+
+  /** Estratégias liberadas no .env E ligadas no aplicativo. */
+  private activeStrategies() {
+    const on = new Set<string>(this.settings.strategies);
+    return ALL_STRATEGIES.filter((s) => this.cfg.strategies.includes(s.id) && on.has(s.id));
+  }
+
+  private fundingAt(symbol: string) {
+    return makeFundingLookup(this.fundingHistory.get(symbol) ?? []);
+  }
+
+  /** Forma a memória de padrões com candles REAIS de produção (mesma fonte do backtest). */
+  private async loadPatternCombo(symbol: string, interval: string): Promise<void> {
+    const candles = await loadClosedCandles(this.market, symbol, interval, this.cfg.patternHistoryDays, this.market.serverNow());
+    this.patterns.load(symbol, interval, INTERVAL_MS[interval], candles, this.fundingAt(symbol));
+  }
+
+  private async bootstrapPatterns(): Promise<void> {
+    for (const symbol of this.cfg.symbols) {
+      try {
+        this.fundingHistory.set(symbol, await loadFundingHistory(this.market, symbol, this.cfg.patternHistoryDays));
+        for (const interval of this.cfg.intervals) await this.loadPatternCombo(symbol, interval);
+      } catch (err) {
+        this.events.emit(symbol, "error", "warning", `Memória de padrões não pôde ser formada: ${(err as Error).message}`);
+      }
+    }
+    this.patternsReady = true;
+    this.publishPatternReport("Memória de padrões formada com o histórico real.");
+  }
+
+  /** Walk-forward + calibração por limiar, publicado no painel e usado como elegibilidade. */
+  private publishPatternReport(message: string): void {
+    const now = Date.now();
+    const reports = this.patterns.report(this.settings, now);
+    const active = this.settings.patternMemory.activeProfile;
+    this.patternEligible = new Set(
+      reports.filter((r) => r.profiles[active].eligible).map((r) => comboKey(r.symbol, r.interval, PATTERN_STRATEGY_ID))
+    );
+    this.patternReportAt = now;
+    const build = (top: number) => ({
+      settings: this.settings,
+      settingsUpdatedAt: this.settingsSource?.lastUpdatedAt ?? null,
+      patternTradingAllowed: this.cfg.patternTradingAllowed,
+      combos: reports.map((r) => ({ ...r, topSignatures: r.topSignatures.slice(0, top) })),
+    });
+    // O Worker recusa eventos acima de 64 KB: com muitos pares, corta a lista de padrões.
+    let data = build(15);
+    for (const top of [8, 3, 0]) if (JSON.stringify(data).length > 60_000) data = build(top);
+    this.events.emit(this.primarySymbol, "pattern_report", "info", message, data);
+  }
+
+  private async syncSettings(force = false): Promise<void> {
+    if (!this.settingsSource) return;
+    if (!force && Date.now() - this.settingsAt < SETTINGS_POLL_MS) return;
+    this.settingsAt = Date.now();
+    const before = this.settings;
+    const { changed, errors } = await this.settingsSource.refresh();
+    if (errors?.length) {
+      // Nunca falhar em silêncio: sem isso, o robô seguiria com a configuração antiga sem ninguém saber.
+      const now = Date.now();
+      if (now - this.settingsErrorAt > 30 * 60_000) {
+        this.settingsErrorAt = now;
+        this.events.emit(this.primarySymbol, "error", "warning", `Não foi possível ler as configurações do aplicativo (${errors.join("; ")}). O robô segue com a última configuração válida.`);
+      }
+    }
+    if (!changed) return;
+    const after = this.settings;
+    this.events.emit(this.primarySymbol, "settings_applied", "info", "Configurações do aplicativo aplicadas ao robô.", { settings: after });
+    if (!this.patternsReady) return; // a memória ainda vai ser formada já com estas configurações
+    const needsRebuild =
+      JSON.stringify(before.strategies) !== JSON.stringify(after.strategies) ||
+      before.patternMemory.learnFromStrategies !== after.patternMemory.learnFromStrategies;
+    if (needsRebuild) {
+      for (const symbol of this.cfg.symbols) for (const interval of this.cfg.intervals) await this.loadPatternCombo(symbol, interval);
+    }
+    this.publishPatternReport("Relatório da memória recalculado com as novas configurações.");
+  }
+
+  private async uploadPatternOccurrences(): Promise<void> {
+    if (!this.worker || this.uploading || Date.now() - this.uploadAt < OCCURRENCE_UPLOAD_MS) return;
+    this.uploadAt = Date.now();
+    const batch = this.patterns.drainDone(500);
+    if (batch.length === 0) return;
+    this.uploading = true;
+    try {
+      await uploadOccurrences(this.worker.workerUrl, this.worker.token, batch, this.worker.fetchImpl);
+    } catch {
+      this.patterns.requeue(batch); // tenta de novo no próximo ciclo; o banco ignora repetidas
+    } finally {
+      this.uploading = false;
+    }
+  }
+
+  async start(): Promise<void> {
+    const sym = this.primarySymbol;
+    this.events.emit(sym, "bot_started", "info", `Bot iniciado em modo ${this.cfg.mode.toUpperCase()}.`, {
+      config: redactConfig(this.cfg),
+    });
+
+    // Relógio da Binance também no papel: decide "candle fechado" pelo
+    // horário do servidor, não pelo relógio da máquina.
+    try {
+      await this.trading.syncTime();
+    } catch (err) {
+      if (this.cfg.mode !== "paper") throw err;
+    }
+    if (this.cfg.mode !== "paper") {
+      if (await this.trading.isHedgeMode()) {
+        throw new Error(
+          "A conta está em Hedge Mode. O bot exige One-way Mode (Binance Futures → Preferências → Modo de Posição)."
+        );
+      }
+    }
+
+    const info = await this.trading.exchangeInfo();
+    for (const s of this.cfg.symbols) this.rules.set(s, parseSymbolRules(info as never, s));
+
+    await this.refreshEligibility();
+    await this.syncSettings(true);
+    await this.bootstrapPatterns();
+
+    const balance = await this.executor.balance();
+    this.risk = createRiskState(balance, Date.now());
+    if (this.cfg.mode !== "paper") await this.restoreTodayFromExchange(balance);
+
+    await this.reconcile(true);
+    if (this.stopRequested) return; // pediram para parar durante a inicialização
+    this.running = true;
+    void this.tick();
+  }
+
+  /** Para o bot. Espera o ciclo em andamento terminar — nunca corta uma entrada entre a ordem e o stop. */
+  async stop(): Promise<void> {
+    this.stopRequested = true;
+    this.running = false;
+    if (this.timer) clearTimeout(this.timer);
+    if (this.tickInFlight) await this.tickInFlight.catch(() => undefined);
+  }
+
+  /**
+   * Recupera da Binance o que aconteceu HOJE (UTC) para que um reinício
+   * não zere as travas: resultado do dia, nº de operações encerradas,
+   * horário da última perda (pausa pós-perda) e saldo de início do dia.
+   * Operações = grupos de REALIZED_PNL do mesmo símbolo dentro de 60 s.
+   */
+  private async restoreTodayFromExchange(balance: number): Promise<void> {
+    const midnight = Date.parse(`${utcDayKey(Date.now())}T00:00:00Z`);
+    const sum = summarizeIncomeToday(await this.trading.incomeSince(midnight), this.cfg.symbols);
+    const realizedToday = sum.realizedToday;
+    this.risk.realizedToday = realizedToday;
+    this.risk.tradesToday = sum.closedTrades;
+    this.risk.lastLossAt = sum.lastLossAt;
+    this.risk.dayStartBalance = balance - realizedToday;
+    if (sum.rowCount > 0) {
+      this.events.emit(
+        this.primarySymbol,
+        "reconciliation",
+        "info",
+        `Dia recuperado da Binance: resultado ${realizedToday.toFixed(2)} ${this.cfg.quoteAsset}, ${sum.closedTrades} operação(ões) encerrada(s).`
+      );
+    }
+  }
+
+  /**
+   * Toda posição na Binance que o bot não está gerenciando vira uma ficha
+   * de vigilância: ela recebe stop (o original, se existir; senão um stop
+   * de emergência a ORPHAN_STOP_PCT), conta no limite de posições e
+   * bloqueia o símbolo. Se for do próprio bot (ids reconhecidos, ex.: após
+   * reinício), volta a ser gerenciada. Símbolo zerado tem ordens
+   * condicionais órfãs removidas — uma closePosition antiga fecharia a
+   * próxima posição.
+   */
+  private async reconcile(atStartup = false): Promise<void> {
+    for (const symbol of this.cfg.symbols) {
+      if (this.positions.has(symbol) || this.guards.has(symbol)) continue;
+      let amount: number;
+      try {
+        amount = await this.executor.existingPositionAmount(symbol);
+      } catch {
+        continue; // tenta de novo no próximo ciclo
+      }
+      if (amount !== 0) {
+        this.addGuard({
+          symbol,
+          origin: atStartup ? "restart" : "orphan",
+          direction: null,
+          stopTrigger: null,
+          targetTrigger: null,
+          baseId: `tbg-${symbol.toLowerCase().slice(0, 8)}-${Date.now().toString(36)}`.slice(0, 26),
+          interval: null,
+          strategyId: null,
+          signalCloseTime: null,
+          createdAt: Date.now(),
+          incomeFromMs: this.trading.serverNow() - 2000,
+          flatChecks: 0,
+          stopAttempts: 0,
+        }, atStartup
+          ? `posição de ${amount} já existia ao iniciar o bot — verificando stop e origem.`
+          : `posição de ${amount} encontrada na Binance que o bot não estava gerenciando — verificando stop.`);
+        continue;
+      }
+      await this.executor.cleanupFlatSymbol(symbol);
+    }
+    await this.runGuards();
+  }
+
+  private addGuard(ticket: GuardTicket, reason: string): void {
+    this.guards.set(ticket.symbol, ticket);
+    this.risk.blockedSymbols.set(ticket.symbol, reason);
+    this.risk.openSymbols.add(ticket.symbol); // conta no limite de posições simultâneas
+    this.events.emit(ticket.symbol, "reconciliation", ticket.origin === "entry" ? "critical" : "warning", `Símbolo sob vigilância: ${reason}`);
+  }
+
+  /** Alerta repetido no máximo a cada 2 min por símbolo (sem inundar o painel). */
+  private throttledAlert(symbol: string, severity: "warning" | "critical", message: string): void {
+    const last = this.guardAlertAt.get(symbol) ?? 0;
+    if (Date.now() - last < 120_000) return;
+    this.guardAlertAt.set(symbol, Date.now());
+    this.events.emit(symbol, "protection_failed", severity, message);
+  }
+
+  private async runGuards(): Promise<void> {
+    for (const [symbol, ticket] of [...this.guards]) {
+      const rules = this.rules.get(symbol);
+      if (!rules) continue;
+      let out;
+      try {
+        out = await this.executor.guard(ticket, rules, this.cfg.orphanStopPct);
+      } catch (err) {
+        this.throttledAlert(symbol, "warning", `Vigilância de ${symbol} falhou neste ciclo: ${(err as Error).message}`);
+        continue;
+      }
+      if ((out.kind === "pending" || out.kind === "protected") && out.notice) {
+        // O robô agiu nesta rodada: avisa já (não espera o alerta de 2 min).
+        this.events.emit(symbol, "reconciliation", "warning", out.notice);
+      }
+      if (out.kind === "pending") {
+        // Incerteza longa numa entrada = alguém precisa olhar.
+        if (Date.now() - ticket.createdAt > 120_000) this.throttledAlert(symbol, "critical", `${symbol}: ${out.message} (há ${Math.round((Date.now() - ticket.createdAt) / 60_000)} min).`);
+        continue;
+      }
+      if (out.kind === "unprotected") {
+        this.throttledAlert(symbol, "critical", out.message);
+        continue;
+      }
+      if (out.kind === "protected" && out.position && !this.cfg.intervals.includes(out.position.interval)) {
+        // Posição do robô num tempo gráfico que não está mais ligado: só vigia.
+        if (!this.guardAlertAt.has(symbol)) this.throttledAlert(symbol, "warning", `Posição recuperada em ${out.position.interval}, que não está em BOT_INTERVALS: protegida pelo stop, mas não gerenciada.`);
+        continue;
+      }
+      if (out.kind === "protected" && !out.position) {
+        if (!this.guardAlertAt.has(symbol)) this.throttledAlert(symbol, "warning", out.message);
+        continue; // segue vigiando até a posição fechar
+      }
+      // Concluída: zerada ou assumida.
+      this.guards.delete(symbol);
+      this.guardAlertAt.delete(symbol);
+      this.risk.blockedSymbols.delete(symbol);
+      if (out.kind === "flat") {
+        if (out.resultUsd !== null) {
+          registerClose(this.risk, symbol, out.resultUsd, Date.now());
+          this.events.emit(symbol, "position_closed", out.resultUsd >= 0 ? "info" : "warning",
+            `Posição vigiada encerrada: resultado real ${out.resultUsd.toFixed(2)} ${this.cfg.quoteAsset}. Símbolo liberado.`,
+            { resultUsd: out.resultUsd, exitReason: "vigilancia", strategyId: ticket.strategyId, interval: ticket.interval });
+        } else {
+          this.risk.openSymbols.delete(symbol);
+          this.events.emit(symbol, "reconciliation", "info", "Confirmado: símbolo zerado e sem ordens pendentes. Liberado.");
+        }
+      } else if (out.position) {
+        this.positions.set(symbol, out.position);
+        this.events.emit(symbol, "position_opened", "info", out.message, { position: out.position });
+      }
+    }
+  }
+
+  private async refreshEligibility(): Promise<void> {
+    const sym = this.primarySymbol;
+    if (!this.cfg.requireEligibility) {
+      this.eligible = new Set(
+        this.cfg.symbols.flatMap((s) => this.cfg.intervals.flatMap((i) => this.cfg.strategies.map((st) => comboKey(s, i, st))))
+      );
+      this.eligibilityAt = Date.now();
+      this.events.emit(sym, "eligibility_report", "warning", "REQUIRE_ELIGIBILITY=false: operando sem backtest (só permitido em papel).");
+      return;
+    }
+
+    let report: EligibilityReport;
+    try {
+      report = await buildEligibilityReport(this.market, {
+        symbols: this.cfg.symbols,
+        intervals: this.cfg.intervals,
+        days: this.cfg.backtestDays,
+        strategies: this.cfg.strategies.map((id) => strategyById(id)!),
+        config: { ...DEFAULT_BACKTEST_CONFIG },
+      });
+    } catch (err) {
+      // Sem backtest atualizado, nada é elegível — falha para o lado seguro.
+      this.eligible = new Set();
+      this.eligibilityAt = Date.now();
+      this.events.emit(sym, "error", "warning", `Backtest de elegibilidade falhou; nenhuma operação até o próximo: ${(err as Error).message}`);
+      return;
+    }
+
+    this.eligible = new Set(report.results.filter((r) => r.eligible).map((r) => comboKey(r.symbol, r.interval, r.strategyId)));
+    this.eligibilityAt = Date.now();
+    this.events.emit(
+      sym,
+      "eligibility_report",
+      "info",
+      `Backtest de ${report.days} dias concluído: ${this.eligible.size} de ${report.results.length} combinações elegíveis.`,
+      {
+        days: report.days,
+        generatedAt: report.generatedAt,
+        combosTested: report.combosTested,
+        rules: report.rules,
+        results: report.results.map((r) => ({
+          symbol: r.symbol,
+          interval: r.interval,
+          strategyId: r.strategyId,
+          strategyName: r.strategyName,
+          eligible: r.eligible,
+          reason: r.reason,
+          validation: r.validation,
+          development: r.development,
+        })),
+      }
+    );
+  }
+
+  private async fundingRate(symbol: string): Promise<number | undefined> {
+    const cached = this.fundingCache.get(symbol);
+    if (cached && Date.now() - cached.at < FUNDING_CACHE_MS) return cached.rate;
+    // Mesma fonte do backtest: última taxa LIQUIDADA.
+    const rows = await this.market.fundingHistory(symbol, undefined, undefined, 1);
+    const latest = rows[rows.length - 1];
+    const rate = latest?.fundingRate;
+    this.fundingCache.set(symbol, { at: Date.now(), rate });
+    // Mantém o histórico usado pela memória de padrões em dia.
+    const hist = this.fundingHistory.get(symbol) ?? [];
+    if (latest && (hist.length === 0 || latest.fundingTime > hist[hist.length - 1].fundingTime)) hist.push(latest);
+    this.fundingHistory.set(symbol, hist);
+    return rate;
+  }
+
+  private tick(): Promise<void> {
+    const p = this.tickBody();
+    this.tickInFlight = p;
+    return p;
+  }
+
+  private async tickBody(): Promise<void> {
+    if (!this.running) return;
+    try {
+      const now = Date.now();
+      const balance = await this.executor.balance();
+      if (rollDayIfNeeded(this.risk, now, balance)) {
+        this.events.emit(this.primarySymbol, "risk_halt", "info", "Novo dia (UTC): contadores diários zerados.");
+      }
+      if (now - this.eligibilityAt > ELIGIBILITY_REFRESH_MS) await this.refreshEligibility();
+      await this.syncSettings();
+      if (now - this.patternReportAt > PATTERN_REPORT_MS) this.publishPatternReport("Relatório periódico da memória de padrões.");
+      void this.uploadPatternOccurrences();
+      await this.reconcile();
+
+      for (const symbol of this.cfg.symbols) {
+        for (const interval of this.cfg.intervals) {
+          // Um par com erro (ex.: klines falhou) não pode impedir os outros
+          // — principalmente o acompanhamento de posições abertas.
+          try {
+            await this.processCombo(symbol, interval, now);
+          } catch (err) {
+            this.events.emit(symbol, "error", "warning", `Erro em ${symbol} ${interval}: ${(err as Error).message}`);
+          }
+        }
+      }
+    } catch (err) {
+      this.events.emit(this.primarySymbol, "error", "warning", `Erro no ciclo do bot: ${(err as Error).message}`);
+    } finally {
+      if (this.running) this.timer = setTimeout(() => void this.tick(), LOOP_MS);
+    }
+  }
+
+  private async processCombo(symbol: string, interval: string, now: number): Promise<void> {
+    const raw = await this.trading.klines(symbol, interval, 120);
+    // Fechado = closeTime anterior ao relógio da BINANCE, com 1 s de folga.
+    const candles: Candle[] = closedCandlesOnly(raw, this.trading.serverNow() - 1000);
+    if (candles.length === 0) return;
+
+    // 1) Acompanha a posição deste símbolo, se ela pertence a este timeframe.
+    const pos = this.positions.get(symbol);
+    if (pos && pos.interval === interval) await this.managePosition(pos, candles, now);
+
+    // 2) Candle novo fechado?
+    const last = candles[candles.length - 1];
+    const key = `${symbol}|${interval}`;
+    if (this.lastCandle.get(key) === last.closeTime) return;
+    this.lastCandle.set(key, last.closeTime);
+
+    const fundingRate = await this.fundingRate(symbol);
+
+    // Memória de padrões: aprende com TODO candle novo (mesmo velho), mas só sinaliza no recém-fechado.
+    const bases = await this.feedPatternMemory(symbol, interval, candles);
+    if (now - last.closeTime > MAX_SIGNAL_AGE_MS) return; // candle velho (ex.: logo após iniciar)
+    await this.handlePatternBases(symbol, interval, bases, now);
+
+    const enabled = new Set(this.activeStrategies().map((s) => s.id));
+    for (const strategyId of this.cfg.strategies) {
+      if (!enabled.has(strategyId)) continue; // desligada no aplicativo
+      const strategy = strategyById(strategyId)!;
+      const signal = strategy.detect(candles.slice(-strategy.lookback), { symbol, interval, fundingRate });
+      if (!signal) continue;
+      const isEligible = this.eligible.has(comboKey(symbol, interval, strategyId));
+      this.events.emit(symbol, "signal", "info", `${signal.strategyName} ${signal.direction} em ${interval}.`, {
+        signal,
+        eligible: isEligible,
+      });
+      if (!isEligible) {
+        this.events.emit(symbol, "entry_rejected", "info", "Sinal não operado: combinação não passou no backtest de elegibilidade.", {
+          strategyId,
+          interval,
+        });
+        continue;
+      }
+      await this.tryEnter(signal, now);
+    }
+  }
+
+  private async feedPatternMemory(symbol: string, interval: string, tradingCandles: Candle[]): Promise<PendingBase[]> {
+    if (!this.patterns.has(symbol, interval)) return [];
+    const candles =
+      this.trading === this.market
+        ? tradingCandles
+        : closedCandlesOnly(await this.market.klines(symbol, interval, 120), this.market.serverNow() - 1000);
+    const res = this.patterns.append(symbol, interval, candles, this.fundingAt(symbol));
+    if (res === "gap") {
+      // Buraco na série (ex.: connector parado): recarrega do histórico real; nunca inventa candle.
+      await this.loadPatternCombo(symbol, interval);
+    }
+    // Bases do último candle fechado — inclusive quando ele já veio no histórico carregado ao iniciar.
+    const lastClose = tradingCandles[tradingCandles.length - 1]?.closeTime;
+    return this.patterns.pending(symbol, interval).filter((b) => b.signalTime === lastClose);
+  }
+
+  private async handlePatternBases(symbol: string, interval: string, bases: PendingBase[], now: number): Promise<void> {
+    const settings = this.settings;
+    if (!settings.patternMemory.enabled || bases.length === 0) return;
+    const decisions = this.patterns.decide(symbol, interval, bases, settings, now);
+    if (decisions.length === 0) return;
+    this.events.emit(symbol, "pattern_seen", "info", `${decisions.length} padrão(ões) no fechamento de ${interval}.`, {
+      interval,
+      profile: settings.patternMemory.activeProfile,
+      patterns: decisions.map((d) => ({
+        label: d.base.label,
+        source: d.base.source,
+        direction: d.base.direction,
+        signature: d.signature,
+        pass: d.gate.pass,
+        reason: d.gate.reason,
+        n: d.gate.n,
+        winRatePct: d.gate.winRatePct,
+        adjustedWinRatePct: d.gate.adjustedWinRatePct,
+        wilsonLowerPct: d.gate.wilsonLowerPct,
+        breakevenPct: d.gate.breakevenPct,
+        expectancyR: d.gate.expectancyR,
+      })),
+    });
+
+    for (const d of decisions.filter((x) => x.gate.pass)) {
+      const signal = decisionToSignal(d);
+      const comboEligible = !this.cfg.requireEligibility || this.patternEligible.has(comboKey(symbol, interval, PATTERN_STRATEGY_ID));
+      const willTrade = settings.patternMemory.trade && this.cfg.patternTradingAllowed && comboEligible;
+      this.events.emit(
+        symbol,
+        "pattern_signal",
+        "info",
+        `SINAL DE ${directionLabel(d.base.direction)}${comboEligible ? "" : " (NÃO VALIDADO)"} — ${d.base.label} em ${interval}: ${d.gate.winRatePct.toFixed(0)}% de acerto em ${d.gate.n} ocorrências (ajustado ${d.gate.adjustedWinRatePct.toFixed(0)}%).`,
+        {
+          signal,
+          gate: d.gate,
+          validated: comboEligible,
+          profile: d.profile,
+          willTrade,
+          whyNotTrade: willTrade
+            ? null
+            : !settings.patternMemory.trade
+              ? "Operação automática da memória desligada no aplicativo (só sinal)."
+              : !this.cfg.patternTradingAllowed
+                ? "PATTERN_TRADING_ALLOWED não está ligado no .env para este modo."
+                : "Walk-forward da memória neste par ainda não foi aprovado.",
+        }
+      );
+      if (willTrade) {
+        await this.tryEnter(signal, now);
+        break; // um sinal da memória por candle
+      }
+    }
+  }
+
+  private async tryEnter(signal: StrategySignal, now: number): Promise<void> {
+    const symbol = signal.symbol;
+    const gate = canOpenPosition(this.risk, this.limits, symbol, now);
+    if (!gate.ok) {
+      this.events.emit(symbol, "entry_rejected", "info", gate.reason, { strategyId: signal.strategyId });
+      return;
+    }
+
+    const rules = this.rules.get(symbol)!;
+    const [balance, ref] = await Promise.all([this.executor.balance(), this.executor.referencePrice(symbol)]);
+    const planned = planOrder({
+      direction: signal.direction,
+      entryPrice: ref,
+      stopLoss: signal.stopLoss,
+      takeProfit: signal.takeProfit,
+      balance,
+      rules,
+      riskPerTradePct: this.cfg.riskPerTradePct,
+      maxLeverage: this.cfg.maxLeverage,
+      maxPositionNotionalUsdt: this.cfg.maxPositionNotionalUsdt,
+      riskDistance: DEFAULT_BACKTEST_CONFIG.riskDistance,
+    });
+    if (!planned.ok) {
+      this.events.emit(symbol, "entry_rejected", "info", planned.reason, { strategyId: signal.strategyId });
+      return;
+    }
+    const plan = planned.plan;
+
+    if (this.preparedLeverage.get(symbol) !== plan.leverage) {
+      await this.executor.prepareSymbol(symbol, plan.leverage);
+      this.preparedLeverage.set(symbol, plan.leverage);
+    }
+
+    const outcome = await this.executor.open(signal, plan, rules);
+    if (!outcome.ok) {
+      this.events.emit(symbol, outcome.severity === "critical" ? "protection_failed" : "entry_rejected", outcome.severity, outcome.reason, {
+        strategyId: signal.strategyId,
+        plan,
+      });
+      if (outcome.ticket) {
+        // A entrada PODE ter executado: conta como operação do dia e vigia até ter certeza.
+        this.risk.tradesToday += 1;
+        this.addGuard(outcome.ticket, `entrada às ${new Date().toISOString()} sem confirmação completa: ${outcome.reason}`);
+      }
+      return;
+    }
+
+    registerOpen(this.risk, symbol);
+    this.positions.set(symbol, outcome.position);
+    this.events.emit(symbol, "position_opened", "info", `${signal.direction} aberto com stop na exchange.`, {
+      position: outcome.position,
+      plan,
+      reasons: signal.reasons,
+    });
+    for (const w of outcome.warnings) this.events.emit(symbol, "protection_failed", "warning", w);
+    if (outcome.exitNow) {
+      const closed = await this.executor.closeAtMarket(outcome.position, rules, outcome.exitNow);
+      this.finishClose(outcome.position, closed, now);
+    }
+  }
+
+  private async managePosition(pos: ManagedPosition, candles: Candle[], now: number): Promise<void> {
+    const sinceOpen = candles.filter((c) => c.closeTime > pos.openedAt);
+    const outcome = await this.executor.check(pos, sinceOpen);
+    this.finishClose(pos, outcome, now); // registra fechamento ou emite alerta
+
+    // Mesmo tempo máximo do backtest — o bot não pode operar diferente do que foi medido.
+    const maxHoldMs = DEFAULT_BACKTEST_CONFIG.maxHoldCandles * INTERVAL_MS[pos.interval];
+    if (!outcome.closed && now - pos.openedAt > maxHoldMs) {
+      this.finishClose(pos, await this.executor.closeAtMarket(pos, this.rules.get(pos.symbol)!, "tempo_maximo"), now);
+    }
+  }
+
+  private finishClose(pos: ManagedPosition, outcome: CheckOutcome, now: number): void {
+    if (!outcome.closed) {
+      if (outcome.alert) {
+        this.events.emit(pos.symbol, "protection_failed", outcome.alert.severity, outcome.alert.message);
+        if (outcome.alert.severity === "critical") this.risk.blockedSymbols.set(pos.symbol, outcome.alert.message);
+      }
+      return;
+    }
+    this.positions.delete(pos.symbol);
+    this.risk.blockedSymbols.delete(pos.symbol); // alerta crítico anterior desta posição deixa de valer
+    registerClose(this.risk, pos.symbol, outcome.resultUsd, now);
+    const estimatedNote = outcome.estimated ? " (ESTIMADO de forma conservadora — a Binance ainda não publicou o valor real)" : "";
+    this.events.emit(
+      pos.symbol,
+      "position_closed",
+      outcome.resultUsd >= 0 ? "info" : "warning",
+      `Posição encerrada (${outcome.exitReason}): resultado ${outcome.resultUsd.toFixed(2)} ${this.cfg.quoteAsset}${estimatedNote}.`,
+      {
+        strategyId: pos.strategyId,
+        interval: pos.interval,
+        resultUsd: outcome.resultUsd,
+        resultR: pos.riskUsd > 0 ? outcome.resultUsd / pos.riskUsd : null,
+        exitReason: outcome.exitReason,
+        estimated: Boolean(outcome.estimated),
+      }
+    );
+  }
+}

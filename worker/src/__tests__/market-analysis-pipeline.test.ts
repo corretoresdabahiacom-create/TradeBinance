@@ -82,7 +82,8 @@ describe("runFullAnalysisPipeline — cenário de tendência de alta (integraç�
       DEFAULT_ANALYSIS_CONFIG
     );
 
-    expect(result.currentPrice).toBe(result.latestCandle!.close);
+    // sem preço atual, usa o último negócio (candle em formação, se houver)
+    expect(result.currentPrice).toBe((result.formingCandle ?? result.latestCandle)!.close);
     expect(result.confluence).not.toBeNull();
   });
 });

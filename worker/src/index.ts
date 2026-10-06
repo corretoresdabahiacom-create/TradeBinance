@@ -1,51 +1,188 @@
-import { MarketDataGateway } from "./gateway/market-data-gateway";
 import { logger } from "./lib/logger";
-import { SlidingWindowRateLimiter } from "./lib/rate-limiter";
+import { rateLimitKey, SlidingWindowRateLimiter } from "./lib/rate-limiter";
+import { D1BarStore, InMemoryBarStore, type BarStore } from "./lib/bar-repository";
+import { D1CacheStore, InMemoryCacheStore, type CacheStore } from "./lib/cache-repository";
 import { D1SignalLogStore, InMemorySignalLogStore, type SignalLogStore } from "./lib/signal-log-repository";
-import { runFullAnalysisPipeline, DEFAULT_ANALYSIS_CONFIG } from "./analysis/market-analysis-pipeline";
-import { buildOrderFlowCandles } from "./engines/order-flow/order-flow-engine";
-import { runBacktest } from "./engines/backtesting/backtest-engine";
-import type { BacktestSetup } from "./engines/backtesting/backtest-engine";
+import { D1BotEventStore, InMemoryBotEventStore, parseBotEvent, type BotEventStore } from "./lib/bot-event-repository";
+import {
+  ALL_INDICATORS,
+  D1SettingsStore,
+  InMemorySettingsStore,
+  PROFILE_IDS,
+  SETTINGS_LIMITS,
+  validateSettings,
+  type IndicatorId,
+  type ProfileId,
+  type SettingsStore,
+} from "./lib/bot-settings";
+import { D1PatternStore, evaluateGroup, InMemoryPatternStore, parseOccurrence, pooledRates, type PatternStore } from "./lib/pattern-repository";
+import { runAnalysisFromBars, DEFAULT_ANALYSIS_CONFIG, type FullAnalysisConfig, type MarketAnalysisSummary } from "./analysis/market-analysis-pipeline";
+import { BAR_MS, candlesFromBars, parseMinuteBar, type MinuteBar } from "./engines/bars/minute-bars";
+import { runBacktest, type BacktestSetup } from "./engines/backtesting/backtest-engine";
 import type { OrderFlowCandle } from "./engines/order-flow/order-flow-engine";
-import type { MarketTrade } from "./types/market-data";
-import type { FullAnalysisConfig } from "./analysis/market-analysis-pipeline";
+import type { GatewayDiagnostics } from "./types/market-data";
 
-export { MarketDataGateway };
-
+/**
+ * Worker do Trade Binance — 100% sem estado (sem Durable Objects, plano
+ * grátis). Nunca fala com a Binance: o connector (processo Node.js no
+ * Railway) agrega os negócios reais em barras de 1 minuto e as envia
+ * para cá. Todo o resto (diagnóstico, análise, backtest, robô, padrões,
+ * configurações) lê do D1.
+ *
+ * Orçamento do plano grátis (auditoria de out/2026):
+ *  - CPU 10 ms por requisição: a análise é calculada UMA vez por minuto
+ *    (quando a barra fecha) e guardada pronta; o painel só lê.
+ *  - D1 100 mil linhas gravadas/dia: ~1 linha por minuto por símbolo.
+ *  - 100 mil requisições/dia: o painel faz ~9 por minuto por aba.
+ */
 export interface Env {
-  MARKET_DATA_GATEWAY: DurableObjectNamespace;
   DB?: D1Database;
+  /** Segredo compartilhado com o connector — obrigatório para gravar. */
+  INGEST_TOKEN?: string;
+  /** Senha para EDITAR as configurações do robô pelo aplicativo (diferente do INGEST_TOKEN). */
+  ADMIN_TOKEN?: string;
+  /**
+   * Opcional: senha de LEITURA. Se definida, o painel só mostra posições,
+   * resultados e sinais para quem a informar (o link do Worker deixa de ser
+   * público). Recomendado em testnet/real.
+   */
+  READ_TOKEN?: string;
+  /** Lista de símbolos aceitos (padrão: BTCUSDT). */
+  ALLOWED_SYMBOLS?: string;
+  /** "true" permite rodar SEM D1 (memória) fora do localhost — só para testes. */
+  ALLOW_MEMORY_STORE?: string;
 }
+
+// IMPORTANTE: o arquivo principal do Worker só pode exportar o handler
+// (export default). Qualquer outro export (constante, função) faz o
+// runtime da Cloudflare recusar o Worker ao iniciar.
+const WORKER_VERSION = "2026.10.06";
 
 const CORS_HEADERS = {
   "Access-Control-Allow-Origin": "*",
-  "Access-Control-Allow-Methods": "GET, OPTIONS",
-  "Access-Control-Allow-Headers": "Content-Type",
+  "Access-Control-Allow-Methods": "GET, POST, PUT, OPTIONS",
+  "Access-Control-Allow-Headers": "Content-Type, Authorization",
+  "Access-Control-Max-Age": "86400",
 };
 
-const ALLOWED_SYMBOLS = new Set(["BTCUSDT"]); // ETHUSDT entra em etapa posterior
-
-// Ver limitação documentada em lib/rate-limiter.ts — defesa em
-// profundidade, não substitui Rate Limiting Rules nativas da Cloudflare.
 const RATE_LIMIT_WINDOW_MS = 60_000;
-const RATE_LIMIT_MAX_REQUESTS = 60; // 1 req/s em média por IP
+const RATE_LIMIT_MAX_REQUESTS = 120;
 const rateLimiter = new SlidingWindowRateLimiter(RATE_LIMIT_WINDOW_MS, RATE_LIMIT_MAX_REQUESTS);
 
-// Fallback em memória do signal log — mesma limitação documentada em
-// trade-repository.ts (não sobrevive a reciclagem do isolate).
-const inMemorySignalLogFallback = new InMemorySignalLogStore();
-function getSignalLogStore(env: Env): SignalLogStore {
-  return env.DB ? new D1SignalLogStore(env.DB) : inMemorySignalLogFallback;
+/** Janela da análise pronta (últimos 60 minutos fechados + o minuto corrente). */
+const ANALYSIS_WINDOW_MINUTES = 60;
+const ANALYSIS_CACHE_MAX_AGE_MS = 3 * 60_000;
+const MAX_CUSTOM_ANALYSIS_HOURS = 6;
+const MAX_BACKTEST_HOURS = 24 * 7;
+const MAX_BARS_PER_INGEST = 60;
+const MAX_BODY_BYTES = 2_000_000;
+/** Barra mais nova que isto = connector vivo. */
+const CONNECTED_MS = 45_000;
+const STALE_MS = 5 * 60_000;
+const PATTERN_STATS_CACHE_MS = 5 * 60_000;
+/** Custo de ida e volta (taxa taker 0,05% × 2 + slippage 0,02% × 2) descontado no backtest dos sinais. */
+const SIGNAL_BACKTEST_COST_PCT = 0.14;
+
+const RETENTION = {
+  barsMs: 8 * 86_400_000,
+  signalsMs: 120 * 86_400_000,
+  botEventsMs: 45 * 86_400_000,
+  patternsMs: 400 * 86_400_000,
+  cacheMs: 86_400_000,
+};
+
+// ── Armazenamento ─────────────────────────────────────────────────────────
+
+interface Stores {
+  bars: BarStore;
+  cache: CacheStore;
+  signals: SignalLogStore;
+  events: BotEventStore;
+  patterns: PatternStore;
+  settings: SettingsStore;
+  persistent: boolean;
 }
 
-// Não gravamos um sinal a cada poll do frontend (a cada 15s) — só um por
-// símbolo a cada SIGNAL_DEBOUNCE_MS, para não encher a tabela com
-// duplicatas quase idênticas do mesmo contexto de mercado.
-const SIGNAL_DEBOUNCE_MS = 60_000;
+const memory: Stores = {
+  bars: new InMemoryBarStore(),
+  cache: new InMemoryCacheStore(),
+  signals: new InMemorySignalLogStore(),
+  events: new InMemoryBotEventStore(),
+  patterns: new InMemoryPatternStore(),
+  settings: new InMemorySettingsStore(),
+  persistent: false,
+};
 
-const MAX_ANALYSIS_HOURS = 24;
-const MIN_ANALYSIS_HOURS = 0.05; // ~3 minutos
-const MAX_BACKTEST_HOURS = 24 * 14; // até 2 semanas de sinais acumulados
+function isLocal(url: URL): boolean {
+  return url.hostname === "localhost" || url.hostname === "127.0.0.1" || url.hostname === "[::1]";
+}
+
+/**
+ * Sem D1 em produção o Worker RECUSA funcionar: cada instância teria a sua
+ * própria memória (o connector gravaria numa, o painel leria outra) e o
+ * robô poderia voltar às configurações padrão sem aviso.
+ */
+function getStores(env: Env, url: URL): Stores | null {
+  if (env.DB) {
+    const db = env.DB;
+    return {
+      bars: new D1BarStore(db),
+      cache: new D1CacheStore(db),
+      signals: new D1SignalLogStore(db),
+      events: new D1BotEventStore(db),
+      patterns: new D1PatternStore(db),
+      settings: new D1SettingsStore(db),
+      persistent: true,
+    };
+  }
+  if (isLocal(url) || env.ALLOW_MEMORY_STORE === "true") return memory;
+  return null;
+}
+
+// ── Autenticação ──────────────────────────────────────────────────────────
+
+/** Comparação em tempo constante (não revela, pelo tempo de resposta, quantos caracteres batem). */
+function timingSafeEqual(a: string, b: string): boolean {
+  const enc = new TextEncoder();
+  const x = enc.encode(a);
+  const y = enc.encode(b);
+  let diff = x.length ^ y.length;
+  for (let i = 0; i < Math.max(x.length, y.length); i++) diff |= (x[i] ?? 0) ^ (y[i] ?? 0);
+  return diff === 0;
+}
+
+const bearer = (request: Request, token: string | undefined) =>
+  Boolean(token) && timingSafeEqual(request.headers.get("Authorization") ?? "", `Bearer ${token}`);
+
+function isIngest(request: Request, env: Env): boolean {
+  return bearer(request, env.INGEST_TOKEN);
+}
+
+function adminEnabled(env: Env): boolean {
+  return Boolean(env.ADMIN_TOKEN) && env.ADMIN_TOKEN !== env.INGEST_TOKEN;
+}
+
+function isAdmin(request: Request, env: Env): boolean {
+  return adminEnabled(env) && bearer(request, env.ADMIN_TOKEN);
+}
+
+/** Leitura: livre, a menos que READ_TOKEN esteja definido (aí exige ele ou o ADMIN_TOKEN). */
+function canRead(request: Request, env: Env): boolean {
+  if (!env.READ_TOKEN) return true;
+  return bearer(request, env.READ_TOKEN) || isAdmin(request, env) || isIngest(request, env);
+}
+
+// ── Utilidades HTTP ───────────────────────────────────────────────────────
+
+/** JSON com Infinity preservado como texto (JSON.stringify trocaria por null = "sem dado"). */
+function json(body: unknown, status = 200, extraHeaders: Record<string, string> = {}): Response {
+  const text = JSON.stringify(body, (_k, v) => (v === Infinity ? "Infinity" : v === -Infinity ? "-Infinity" : v));
+  return new Response(text, { status, headers: { "Content-Type": "application/json; charset=utf-8", ...extraHeaders } });
+}
+
+function rawJson(text: string, extraHeaders: Record<string, string> = {}): Response {
+  return new Response(text, { status: 200, headers: { "Content-Type": "application/json; charset=utf-8", ...extraHeaders } });
+}
 
 function withCors(resp: Response): Response {
   const headers = new Headers(resp.headers);
@@ -59,110 +196,204 @@ function clamp(value: number, min: number, max: number): number {
 
 function numberParam(url: URL, name: string, fallback: number, min: number, max: number): number {
   const raw = url.searchParams.get(name);
-  if (raw === null) return fallback;
+  if (raw === null || raw.trim() === "") return fallback;
   const parsed = Number(raw);
   if (!Number.isFinite(parsed)) return fallback;
   return clamp(parsed, min, max);
 }
 
-function buildAnalysisConfig(url: URL): FullAnalysisConfig {
-  return {
-    ...DEFAULT_ANALYSIS_CONFIG,
-    binSize: numberParam(url, "binSize", DEFAULT_ANALYSIS_CONFIG.binSize, 0.01, 1000),
-    windowMs: numberParam(url, "windowMs", DEFAULT_ANALYSIS_CONFIG.windowMs, 1_000, 3_600_000),
+async function readJson(request: Request): Promise<{ ok: true; body: unknown } | { ok: false; resp: Response }> {
+  const len = Number(request.headers.get("Content-Length") ?? "0");
+  if (len > MAX_BODY_BYTES) return { ok: false, resp: json({ error: "Corpo grande demais." }, 413) };
+  try {
+    const text = await request.text();
+    if (text.length > MAX_BODY_BYTES) return { ok: false, resp: json({ error: "Corpo grande demais." }, 413) };
+    return { ok: true, body: JSON.parse(text) };
+  } catch {
+    return { ok: false, resp: json({ error: "JSON inválido." }, 400) };
+  }
+}
+
+const minuteOf = (ms: number) => Math.floor(ms / BAR_MS) * BAR_MS;
+
+// ── Análise ───────────────────────────────────────────────────────────────
+
+/** Remove do resumo o que o painel não usa (economiza banda: de ~125 KB para ~20 KB). */
+function trimForClient(s: MarketAnalysisSummary): MarketAnalysisSummary {
+  const price = s.currentPrice ?? 0;
+  const nearest = (arr: number[]) => [...arr].sort((a, b) => Math.abs(a - price) - Math.abs(b - price)).slice(0, 10).sort((a, b) => a - b);
+  const out: MarketAnalysisSummary = {
+    ...s,
+    orderFlowCandles: s.orderFlowCandles.slice(-30),
+    // Cada nível classificado não é exibido — só as zonas (faixas contínuas de desequilíbrio).
+    imbalance: s.imbalance ? { ...s.imbalance, levels: [] } : null,
+  };
+  if (s.volumeProfile) {
+    const topLevels = [...s.volumeProfile.levels].sort((a, b) => b.totalVolume - a.totalVolume).slice(0, 40);
+    out.volumeProfile = {
+      ...s.volumeProfile,
+      levels: topLevels.sort((a, b) => a.price - b.price),
+      hvnPrices: nearest(s.volumeProfile.hvnPrices),
+      lvnPrices: nearest(s.volumeProfile.lvnPrices),
+    };
+  }
+  return out;
+}
+
+function analysisConfigFor(bars: MinuteBar[], base: FullAnalysisConfig = DEFAULT_ANALYSIS_CONFIG): FullAnalysisConfig {
+  const barBin = bars.reduce((m, b) => Math.max(m, b.binSize), 0);
+  return { ...base, binSize: Math.max(base.binSize, barBin) };
+}
+
+/**
+ * Calcula a análise padrão (última hora) a partir das barras, guarda o
+ * resultado pronto e, se o minuto fechou com direção definida e dados
+ * frescos, grava o sinal no histórico — sempre com a MESMA configuração.
+ */
+async function refreshAnalysis(stores: Stores, symbol: string, nowMs: number, recordSignal: boolean): Promise<MarketAnalysisSummary> {
+  const to = minuteOf(nowMs);
+  const from = to - ANALYSIS_WINDOW_MINUTES * BAR_MS;
+  const bars = await stores.bars.range(symbol, from, to);
+  const last = bars[bars.length - 1];
+  const config = analysisConfigFor(bars);
+  const summary = runAnalysisFromBars(symbol, bars, last?.close ?? null, from, nowMs, config, nowMs);
+  const fresh = last !== undefined && nowMs - last.lastTradeTs <= STALE_MS;
+  if (!fresh && last) summary.warnings.push("Dados desatualizados: o connector não envia negócios há mais de 5 minutos.");
+  await stores.cache.put(`analysis:${symbol}`, JSON.stringify(trimForClient(summary)), nowMs);
+
+  if (recordSignal && fresh && summary.confluence && summary.latestCandle && summary.confluence.direction !== "neutral" && !summary.confluence.insufficientData) {
+    const lastSignal = await stores.signals.latestTimestamp(symbol);
+    const candle = summary.latestCandle;
+    if (lastSignal === null || lastSignal < candle.windowEnd) {
+      await stores.signals.insert({
+        symbol,
+        timestamp: candle.windowEnd,
+        windowMs: config.windowMs,
+        candleWindowStart: candle.windowStart,
+        entryPrice: candle.close,
+        direction: summary.confluence.direction as "bullish" | "bearish",
+        score: summary.confluence.score,
+        confidenceLevel: summary.confluence.confidenceLevel,
+        reasons: summary.confluence.reasons,
+        poc: summary.volumeProfile?.poc ?? null,
+        vah: summary.volumeProfile?.vah ?? null,
+        val: summary.volumeProfile?.val ?? null,
+        delta: candle.delta,
+        imbalanceSummary: summary.imbalance?.zones[0]?.classification ?? null,
+        marketStructureDirection: summary.marketStructure?.finalDirection ?? "neutral",
+      });
+    }
+  }
+  return summary;
+}
+
+async function runRetention(stores: Stores, nowMs: number): Promise<void> {
+  await Promise.all([
+    stores.bars.deleteOlderThan(nowMs - RETENTION.barsMs),
+    stores.signals.deleteOlderThan(nowMs - RETENTION.signalsMs),
+    stores.events.deleteOlderThan(nowMs - RETENTION.botEventsMs),
+    stores.patterns.deleteOlderThan(nowMs - RETENTION.patternsMs),
+    stores.cache.deleteOlderThan(nowMs - RETENTION.cacheMs),
+  ]);
+}
+
+// ── Handlers ──────────────────────────────────────────────────────────────
+
+interface Ctx {
+  request: Request;
+  url: URL;
+  env: Env;
+  stores: Stores;
+  symbols: Set<string>;
+  waitUntil: (p: Promise<unknown>) => void;
+}
+
+async function handleBarsIngest(ctx: Ctx, symbol: string): Promise<Response> {
+  const parsed = await readJson(ctx.request);
+  if (!parsed.ok) return parsed.resp;
+  const raw = (parsed.body as { bars?: unknown } | null)?.bars;
+  if (!Array.isArray(raw) || raw.length === 0) return json({ error: "Corpo deve ser { bars: MinuteBar[] }." }, 400);
+  if (raw.length > MAX_BARS_PER_INGEST) {
+    return json({ error: `No máximo ${MAX_BARS_PER_INGEST} barras por envio — envie em partes.` }, 413);
+  }
+  const now = Date.now();
+  const valid = raw.map((b) => parseMinuteBar(b, symbol, now)).filter((b): b is MinuteBar => b !== null);
+  if (valid.length === 0) return json({ error: "Nenhuma barra válida no lote.", rejected: raw.length }, 400);
+  const written = await ctx.stores.bars.upsert(valid);
+
+  // Um minuto fechou? Recalcula a análise pronta e grava o sinal (1× por minuto).
+  // Fechou = o relógio do Worker já passou do minuto OU o próprio lote traz um
+  // minuto mais novo (não depende só do relógio: com 1–2 s de diferença entre
+  // Railway e Cloudflare, o primeiro critério sozinho perdia minutos).
+  const newest = valid.reduce((m, b) => Math.max(m, b.minute), -Infinity);
+  const closedNow = valid.some((b) => b.minute >= minuteOf(now) - 3 * BAR_MS && (b.minute + BAR_MS <= now || b.minute < newest));
+  if (closedNow) {
+    try {
+      await refreshAnalysis(ctx.stores, symbol, now, true);
+    } catch (err) {
+      logger.error("Worker", "Falha ao recalcular a análise (as barras foram gravadas)", { symbol, error: String(err) });
+    }
+    // Limpeza de dados antigos uma vez por hora (no fechamento do minuto 0).
+    if (valid.some((b) => b.minute % 3_600_000 === 0 && b.minute + BAR_MS <= now)) {
+      ctx.waitUntil(runRetention(ctx.stores, now).catch((err) => logger.error("Worker", "Retenção falhou", { error: String(err) })));
+    }
+  }
+  return json({ received: raw.length, accepted: valid.length, written, rejected: raw.length - valid.length });
+}
+
+async function handleDiagnostics(ctx: Ctx, symbol: string): Promise<Response> {
+  const now = Date.now();
+  const [last] = await ctx.stores.bars.latest(symbol, 1);
+  const lastTs = last?.lastTradeTs ?? null;
+  const age = lastTs !== null ? Math.max(0, now - lastTs) : null;
+  const status: GatewayDiagnostics["status"] = age === null ? "DISCONNECTED" : age <= CONNECTED_MS ? "CONNECTED" : age <= STALE_MS ? "STALE" : "DISCONNECTED";
+  const elapsedSec = last ? Math.max(1, (last.lastTradeTs - last.minute) / 1000) : 1;
+  const diagnostics: GatewayDiagnostics = {
+    symbol,
+    status,
+    source: "external-connector-binance-aggtrade",
+    lastPrice: last?.close ?? null,
+    lastTradeId: last?.lastTradeId ?? null,
+    lastTradeTimestamp: lastTs,
+    tradesLastMinute: last?.tradeCount ?? 0,
+    tradesPerSecond: last ? last.tradeCount / elapsedSec : 0,
+    approxLatencyMs: age,
+    serverTime: now,
+    statusInferredFromDataFreshness: true,
+  };
+  return json(diagnostics);
+}
+
+const CUSTOM_ANALYSIS_PARAMS = ["hours", "binSize", "windowMs", "pivotLength", "fixedThresholds"];
+
+async function handleAnalysisSummary(ctx: Ctx, symbol: string): Promise<Response> {
+  const { url, stores } = ctx;
+  const now = Date.now();
+  const custom = CUSTOM_ANALYSIS_PARAMS.some((p) => url.searchParams.has(p) && !(p === "hours" && url.searchParams.get(p) === "1"));
+
+  if (!custom) {
+    const cached = await stores.cache.get(`analysis:${symbol}`);
+    if (cached && now - cached.createdAt <= ANALYSIS_CACHE_MAX_AGE_MS) return rawJson(cached.json, { "X-Analysis-Cache": "hit" });
+    // Sem análise recente (connector parado ou recém-ligado): calcula agora, sem gravar sinal.
+    return json(trimForClient(await refreshAnalysis(stores, symbol, now, false)), 200, { "X-Analysis-Cache": "miss" });
+  }
+
+  // Parâmetros personalizados: calculado na hora, com limites para caber no plano grátis. Nunca grava sinal.
+  const hours = numberParam(url, "hours", 1, 0.25, MAX_CUSTOM_ANALYSIS_HOURS);
+  const windowMinutes = Math.round(numberParam(url, "windowMs", DEFAULT_ANALYSIS_CONFIG.windowMs, BAR_MS, 3_600_000) / BAR_MS);
+  const to = minuteOf(now);
+  const from = to - Math.round(hours * 60) * BAR_MS;
+  const bars = await stores.bars.range(symbol, from, to);
+  const base = analysisConfigFor(bars);
+  const config: FullAnalysisConfig = {
+    ...base,
+    binSize: Math.max(base.binSize, numberParam(url, "binSize", base.binSize, 0.01, 1000)),
+    windowMs: windowMinutes * BAR_MS,
     pivotLength: Math.round(numberParam(url, "pivotLength", DEFAULT_ANALYSIS_CONFIG.pivotLength, 1, 50)),
     useAdaptiveThresholds: url.searchParams.get("fixedThresholds") !== "1",
   };
-}
-
-async function fetchTradesFromGateway(
-  env: Env,
-  symbol: string,
-  fromMs: number,
-  toMs: number
-): Promise<MarketTrade[]> {
-  const id = env.MARKET_DATA_GATEWAY.idFromName(symbol);
-  const stub = env.MARKET_DATA_GATEWAY.get(id);
-  const resp = await stub.fetch(`https://gateway.internal/trades?symbol=${symbol}&from=${fromMs}&to=${toMs}`);
-  if (!resp.ok) {
-    throw new Error(`Falha ao consultar trades armazenados (HTTP ${resp.status}).`);
-  }
-  const body = (await resp.json()) as { trades: MarketTrade[] };
-  return body.trades;
-}
-
-async function handleAnalysisSummary(url: URL, symbol: string, env: Env): Promise<Response> {
-  const hours = numberParam(url, "hours", 1, MIN_ANALYSIS_HOURS, MAX_ANALYSIS_HOURS);
-  const now = Date.now();
-  const fromMs = now - hours * 60 * 60 * 1000;
-  const toMs = now;
-
-  const id = env.MARKET_DATA_GATEWAY.idFromName(symbol);
-  const stub = env.MARKET_DATA_GATEWAY.get(id);
-
-  const [tradesResp, diagnosticsResp] = await Promise.all([
-    stub.fetch(`https://gateway.internal/trades?symbol=${symbol}&from=${fromMs}&to=${toMs}`),
-    stub.fetch(`https://gateway.internal/diagnostics?symbol=${symbol}`),
-  ]);
-
-  if (!tradesResp.ok) {
-    return Response.json(
-      { error: "Falha ao consultar trades armazenados para este período." },
-      { status: 502 }
-    );
-  }
-
-  const tradesBody = (await tradesResp.json()) as { trades: MarketTrade[] };
-  const diagnosticsBody = diagnosticsResp.ok
-    ? ((await diagnosticsResp.json()) as { lastPrice: number | null })
-    : { lastPrice: null };
-
-  const config = buildAnalysisConfig(url);
-  const summary = runFullAnalysisPipeline(
-    symbol,
-    tradesBody.trades,
-    diagnosticsBody.lastPrice,
-    fromMs,
-    toMs,
-    config
-  );
-
-  // Grava o sinal no histórico (ver docs/ARCHITECTURE.md, seção sobre
-  // assertividade) — só quando há direção definida e dados suficientes,
-  // e respeitando o debounce para não encher a tabela de duplicatas.
-  // Uma falha aqui NUNCA deve derrubar a resposta da análise em si.
-  try {
-    if (summary.confluence && summary.confluence.direction !== "neutral" && !summary.confluence.insufficientData) {
-      const store = getSignalLogStore(env);
-      const latest = await store.latestTimestamp(symbol);
-      if (latest === null || now - latest >= SIGNAL_DEBOUNCE_MS) {
-        await store.insert({
-          symbol,
-          timestamp: summary.generatedAt,
-          windowMs: config.windowMs,
-          candleWindowStart: summary.latestCandle?.windowStart ?? 0,
-          entryPrice: summary.currentPrice ?? 0,
-          direction: summary.confluence.direction as "bullish" | "bearish",
-          score: summary.confluence.score,
-          confidenceLevel: summary.confluence.confidenceLevel,
-          reasons: summary.confluence.reasons,
-          poc: summary.volumeProfile?.poc ?? null,
-          vah: summary.volumeProfile?.vah ?? null,
-          val: summary.volumeProfile?.val ?? null,
-          delta: summary.latestCandle?.delta ?? 0,
-          imbalanceSummary: summary.imbalance?.zones[0]?.classification ?? null,
-          marketStructureDirection: summary.marketStructure?.finalDirection ?? "neutral",
-        });
-      }
-    }
-  } catch (err) {
-    logger.error("Worker", "Falha ao gravar sinal no histórico (análise em si não foi afetada)", {
-      symbol,
-      error: err instanceof Error ? err.message : String(err),
-    });
-  }
-
-  return Response.json(summary);
+  const last = bars[bars.length - 1];
+  return json(trimForClient(runAnalysisFromBars(symbol, bars, last?.close ?? null, from, now, config, now)));
 }
 
 function findCandleIndexAtOrBefore(candles: OrderFlowCandle[], timestamp: number): number | null {
@@ -174,40 +405,62 @@ function findCandleIndexAtOrBefore(candles: OrderFlowCandle[], timestamp: number
   return idx;
 }
 
-async function handleBacktestResults(url: URL, symbol: string, env: Env): Promise<Response> {
+async function handleBacktestResults(ctx: Ctx, symbol: string): Promise<Response> {
+  const { url, stores } = ctx;
   const hours = numberParam(url, "hours", 24, 1, MAX_BACKTEST_HOURS);
-  const horizonsRaw = url.searchParams.get("horizons") ?? "1,3,5,10";
-  const horizons = horizonsRaw
-    .split(",")
-    .map((s) => Number(s.trim()))
-    .filter((n) => Number.isFinite(n) && n > 0);
-  const windowMs = numberParam(url, "windowMs", DEFAULT_ANALYSIS_CONFIG.windowMs, 1_000, 3_600_000);
+  const horizons = [
+    ...new Set(
+      (url.searchParams.get("horizons") ?? "1,3,5,10")
+        .split(",")
+        .map((s) => Number(s.trim()))
+        .filter((n) => Number.isInteger(n) && n >= 1 && n <= 120)
+    ),
+  ]
+    .sort((a, b) => a - b)
+    .slice(0, 6);
+  if (horizons.length === 0) return json({ error: "horizons deve ter de 1 a 6 inteiros entre 1 e 120." }, 400);
 
   const now = Date.now();
-  const fromMs = now - hours * 60 * 60 * 1000;
-
-  const store = getSignalLogStore(env);
-  const signals = await store.queryRange(symbol, fromMs, now);
-
+  const fromMs = now - hours * 3_600_000;
+  const signals = await stores.signals.queryRange(symbol, fromMs, now);
   if (signals.length === 0) {
-    return Response.json({
+    return json({
       symbol,
       signalsFound: 0,
       setupsEvaluable: 0,
       horizonResults: [],
       warnings: [
-        "Nenhum sinal histórico gravado ainda para este período. O histórico começa a se acumular a partir de agora — volte depois de deixar o sistema rodando por mais tempo.",
+        "Nenhum sinal gravado ainda neste período. O Worker grava um sinal por minuto (quando há direção definida) enquanto o connector estiver enviando dados — volte depois.",
       ],
     });
   }
 
-  const trades = await fetchTradesFromGateway(env, symbol, fromMs, now);
-  const candles = buildOrderFlowCandles(trades, { windowMs, resetMode: { kind: "never" } });
+  const rows = await stores.bars.ohlc(symbol, minuteOf(fromMs), minuteOf(now));
+  const bars: MinuteBar[] = rows.map((r) => ({
+    ...r,
+    symbol,
+    firstTradeId: "",
+    lastTradeId: "",
+    lastTradeTs: r.minute,
+    binSize: 1,
+    levels: [],
+  }));
+  const candles = candlesFromBars(bars, BAR_MS);
 
+  // Amostras independentes: um sinal só entra se o anterior aceito já saiu do maior horizonte.
+  const maxHorizonMs = horizons[horizons.length - 1] * BAR_MS;
   const setups: BacktestSetup[] = [];
+  let lastAccepted = -Infinity;
+  let skippedOverlap = 0;
   for (const signal of signals) {
-    const candleIndex = findCandleIndexAtOrBefore(candles, signal.timestamp);
-    if (candleIndex === null) continue; // sem candle reconstruído correspondente -> não inventamos, pulamos
+    const anchor = signal.candleWindowStart > 0 ? signal.candleWindowStart : signal.timestamp;
+    if (anchor - lastAccepted < maxHorizonMs) {
+      skippedOverlap++;
+      continue;
+    }
+    const candleIndex = findCandleIndexAtOrBefore(candles, anchor);
+    if (candleIndex === null || candles[candleIndex].windowStart !== anchor) continue;
+    lastAccepted = anchor;
     setups.push({
       symbol: signal.symbol,
       timestamp: signal.timestamp,
@@ -225,162 +478,232 @@ async function handleBacktestResults(url: URL, symbol: string, env: Env): Promis
     });
   }
 
-  const backtestResult = runBacktest(setups, candles, {
-    horizons,
-    exitRule: { kind: "excursionOnly" },
-  });
-
-  const warnings: string[] = [];
+  const result = runBacktest(setups, candles, { horizons, exitRule: { kind: "excursionOnly", costPct: SIGNAL_BACKTEST_COST_PCT } });
+  const warnings: string[] = [`Retornos já descontam ${SIGNAL_BACKTEST_COST_PCT}% de custos por operação (taxas + slippage).`];
+  if (skippedOverlap > 0) {
+    warnings.push(`${skippedOverlap} sinal(is) ignorado(s) por se sobreporem a um sinal anterior ainda em avaliação (evita contar o mesmo movimento várias vezes).`);
+  }
   if (setups.length < 30) {
-    warnings.push(
-      `Amostra pequena (${setups.length} setup(s) avaliável(is)) — não trate isto como uma taxa de acerto confiável. Junte mais histórico real antes de tirar qualquer conclusão.`
-    );
+    warnings.push(`Amostra pequena (${setups.length} sinal(is) independente(s)) — não trate isto como taxa de acerto confiável.`);
   }
-  if (signals.length > setups.length) {
-    warnings.push(
-      `${signals.length - setups.length} sinal(is) não puderam ser avaliados por falta de candle reconstruído correspondente.`
-    );
+  return json({ symbol, signalsFound: signals.length, setupsEvaluable: setups.length, ...result, warnings });
+}
+
+async function handleBotEventsIngest(ctx: Ctx): Promise<Response> {
+  const parsed = await readJson(ctx.request);
+  if (!parsed.ok) return parsed.resp;
+  const raw = (parsed.body as { events?: unknown } | null)?.events;
+  if (!Array.isArray(raw) || raw.length === 0 || raw.length > 100) {
+    return json({ error: "Corpo deve ser { events: BotEvent[] } com 1 a 100 itens." }, 400);
+  }
+  const valid = raw.map(parseBotEvent).filter((e): e is NonNullable<typeof e> => e !== null);
+  if (valid.length > 0) await ctx.stores.events.insertBatch(valid);
+  return json({ inserted: valid.length, rejected: raw.length - valid.length });
+}
+
+async function handleBotEventsQuery(ctx: Ctx): Promise<Response> {
+  const { url } = ctx;
+  const limit = Math.round(numberParam(url, "limit", 50, 1, 200));
+  const hours = numberParam(url, "hours", 72, 1, 24 * 30);
+  const types = [
+    ...new Set(
+      (url.searchParams.get("types") ?? "")
+        .split(",")
+        .map((t) => t.trim())
+        .filter((t) => /^[a-z_]{3,40}$/.test(t))
+    ),
+  ].slice(0, 20);
+  const events = await ctx.stores.events.recent({ limit, types, sinceMs: Date.now() - hours * 3_600_000 });
+  return json({ events });
+}
+
+async function handlePatternIngest(ctx: Ctx): Promise<Response> {
+  const parsed = await readJson(ctx.request);
+  if (!parsed.ok) return parsed.resp;
+  const raw = (parsed.body as { occurrences?: unknown[] } | null)?.occurrences;
+  if (!Array.isArray(raw) || raw.length === 0 || raw.length > 100) {
+    return json({ error: "Corpo deve ser { occurrences: [...] } com 1 a 100 itens." }, 400);
+  }
+  const valid = raw.map(parseOccurrence).filter((o) => o !== null);
+  const inserted = await ctx.stores.patterns.insertBatch(valid);
+  return json({ received: valid.length, inserted, rejected: raw.length - valid.length });
+}
+
+/**
+ * GET /api/patterns/stats?symbol=BTCUSDT&interval=15m&profile=equilibrado
+ *   [&targetR=1&minWinRatePct=70&minSamples=30&indicators=trend,rsi&days=180&strategies=1]
+ * Resposta guardada por 5 minutos por combinação de parâmetros (a consulta
+ * varre todas as ocorrências do período — cara na cota de leitura).
+ */
+async function handlePatternStats(ctx: Ctx): Promise<Response> {
+  const { url, stores } = ctx;
+  const symbol = (url.searchParams.get("symbol") ?? "BTCUSDT").toUpperCase();
+  const interval = url.searchParams.get("interval") ?? "15m";
+  if (!/^[A-Z0-9]{5,20}$/.test(symbol) || !["1m", "3m", "5m", "15m", "30m", "1h", "2h", "4h", "6h", "8h", "12h", "1d"].includes(interval)) {
+    return json({ error: "symbol/interval inválidos." }, 400);
+  }
+  const { settings } = await stores.settings.get();
+  const profileId = (url.searchParams.get("profile") ?? settings.patternMemory.activeProfile) as ProfileId;
+  if (!PROFILE_IDS.includes(profileId)) return json({ error: "Perfil inválido." }, 400);
+  const saved = settings.profiles[profileId];
+  const L = SETTINGS_LIMITS;
+  const profile = {
+    targetR: numberParam(url, "targetR", saved.targetR, L.targetR.min, L.targetR.max),
+    minWinRatePct: numberParam(url, "minWinRatePct", saved.minWinRatePct, L.minWinRatePct.min, L.minWinRatePct.max),
+    minSamples: Math.round(numberParam(url, "minSamples", saved.minSamples, L.minSamples.min, L.minSamples.max)),
+  };
+  const indParam = url.searchParams.get("indicators");
+  const indicators = ALL_INDICATORS.filter((i) => (indParam === null ? settings.patternMemory.indicators : indParam.split(",")).includes(i as IndicatorId));
+  const days = Math.round(numberParam(url, "days", 180, 7, 365));
+  const includeStrategies =
+    url.searchParams.get("strategies") === null ? settings.patternMemory.learnFromStrategies : url.searchParams.get("strategies") === "1";
+
+  // Só a consulta com os parâmetros SALVOS vai para o cache: guardar cada
+  // combinação de pré-visualização deixaria qualquer um gastar a cota de
+  // gravação do D1 variando os números.
+  const usesSaved =
+    profile.targetR === saved.targetR &&
+    profile.minWinRatePct === saved.minWinRatePct &&
+    profile.minSamples === saved.minSamples &&
+    indicators.join(",") === ALL_INDICATORS.filter((i) => settings.patternMemory.indicators.includes(i)).join(",") &&
+    days === 180 &&
+    includeStrategies === settings.patternMemory.learnFromStrategies;
+  const key = `pstats:${symbol}:${interval}:${profileId}:${profile.targetR}:${profile.minWinRatePct}:${profile.minSamples}:${indicators.join(",")}:${days}:${includeStrategies ? 1 : 0}`;
+  const now = Date.now();
+  const cached = usesSaved ? await stores.cache.get(key) : null;
+  if (cached && now - cached.createdAt <= PATTERN_STATS_CACHE_MS) return rawJson(cached.json, { "X-Stats-Cache": "hit" });
+
+  const groups = await stores.patterns.groupStats({ symbol, interval, targetR: profile.targetR, indicators, sinceMs: now - days * 86_400_000, includeStrategies });
+  const pooled = pooledRates(groups);
+  const rows = groups
+    .map((g) => evaluateGroup(g, profile, pooled.get(`${g.pattern}|${g.direction}`) ?? null))
+    .sort((a, b) => Number(b.pass) - Number(a.pass) || b.n - a.n);
+  // Empate típico com ESTE alvo e os stops reais registrados (o painel mostra este número).
+  const total = groups.reduce((a, g) => ({ n: a.n + g.n, wins: a.wins + g.wins, w: a.w + g.sumWinR, nw: a.nw + g.sumNonWinR }), { n: 0, wins: 0, w: 0, nw: 0 });
+  const avgWin = total.wins ? total.w / total.wins : null;
+  const avgNonWin = total.n - total.wins ? total.nw / (total.n - total.wins) : null;
+  const typicalBreakevenPct =
+    avgWin !== null && avgNonWin !== null && avgWin > 0 && avgNonWin < 0 ? (-avgNonWin / (avgWin - avgNonWin)) * 100 : null;
+  const body = {
+    symbol,
+    interval,
+    profile: profileId,
+    params: { ...profile, indicators, days, includeStrategies },
+    totalOccurrences: total.n,
+    typicalBreakevenPct,
+    signatures: rows.slice(0, 100),
+    passing: rows.filter((r) => r.pass).length,
+    generatedAt: now,
+    note: "Taxa de acerto sempre com a amostra (n), a taxa ajustada e o mínimo provável (Wilson 95%). Histórico não garante resultado futuro.",
+  };
+  const text = JSON.stringify(body);
+  if (usesSaved) await stores.cache.put(key, text, now);
+  return rawJson(text, { "X-Stats-Cache": usesSaved ? "miss" : "bypass" });
+}
+
+async function handleSettingsGet(ctx: Ctx): Promise<Response> {
+  const { settings, updatedAt } = await ctx.stores.settings.get();
+  return json({ settings, updatedAt, editable: adminEnabled(ctx.env), readProtected: Boolean(ctx.env.READ_TOKEN) });
+}
+
+async function handleSettingsPut(ctx: Ctx): Promise<Response> {
+  if (!adminEnabled(ctx.env)) {
+    return json({ error: "Edição desligada: configure um ADMIN_TOKEN (diferente do INGEST_TOKEN) no Worker." }, 503);
+  }
+  if (!isAdmin(ctx.request, ctx.env)) return json({ error: "Senha de administrador incorreta." }, 401);
+  const parsed = await readJson(ctx.request);
+  if (!parsed.ok) return parsed.resp;
+  const v = validateSettings((parsed.body as { settings?: unknown } | null)?.settings);
+  if (!v.ok) return json({ error: "Configuração inválida.", errors: v.errors }, 400);
+  const now = Date.now();
+  await ctx.stores.settings.put(v.settings, now);
+  return json({ settings: v.settings, updatedAt: now });
+}
+
+// ── Roteamento ────────────────────────────────────────────────────────────
+
+type Access = "public" | "read" | "ingest";
+interface Route {
+  pattern: RegExp;
+  methods: Record<string, { access: Access; handler: (ctx: Ctx, m: RegExpMatchArray) => Promise<Response> }>;
+  symbolGroup?: number;
+}
+
+const ROUTES: Route[] = [
+  { pattern: /^\/api\/ingest\/([A-Za-z0-9]+)\/bars$/, symbolGroup: 1, methods: { POST: { access: "ingest", handler: (c, m) => handleBarsIngest(c, m[1].toUpperCase()) } } },
+  { pattern: /^\/api\/ingest\/bot-events$/, methods: { POST: { access: "ingest", handler: (c) => handleBotEventsIngest(c) } } },
+  { pattern: /^\/api\/ingest\/pattern-occurrences$/, methods: { POST: { access: "ingest", handler: (c) => handlePatternIngest(c) } } },
+  { pattern: /^\/api\/gateway\/([A-Za-z0-9]+)\/diagnostics$/, symbolGroup: 1, methods: { GET: { access: "read", handler: (c, m) => handleDiagnostics(c, m[1].toUpperCase()) } } },
+  { pattern: /^\/api\/analysis\/([A-Za-z0-9]+)\/summary$/, symbolGroup: 1, methods: { GET: { access: "read", handler: (c, m) => handleAnalysisSummary(c, m[1].toUpperCase()) } } },
+  { pattern: /^\/api\/backtest\/([A-Za-z0-9]+)\/results$/, symbolGroup: 1, methods: { GET: { access: "read", handler: (c, m) => handleBacktestResults(c, m[1].toUpperCase()) } } },
+  { pattern: /^\/api\/bot\/events$/, methods: { GET: { access: "read", handler: (c) => handleBotEventsQuery(c) } } },
+  { pattern: /^\/api\/patterns\/stats$/, methods: { GET: { access: "read", handler: (c) => handlePatternStats(c) } } },
+  {
+    pattern: /^\/api\/bot\/settings$/,
+    methods: {
+      GET: { access: "read", handler: (c) => handleSettingsGet(c) },
+      PUT: { access: "public", handler: (c) => handleSettingsPut(c) }, // a própria rota exige ADMIN_TOKEN
+    },
+  },
+];
+
+async function route(request: Request, env: Env, waitUntil: (p: Promise<unknown>) => void): Promise<Response> {
+  const url = new URL(request.url);
+
+  if (url.pathname === "/api/health") {
+    return json({ ok: true, app: "Trade Binance", version: WORKER_VERSION, database: env.DB ? "d1" : "memory", ingestConfigured: Boolean(env.INGEST_TOKEN), adminConfigured: adminEnabled(env), readProtected: Boolean(env.READ_TOKEN) });
+  }
+  if (/^\/api\/ingest\/[A-Za-z0-9]+\/trades$/.test(url.pathname)) {
+    return json({ error: "Rota antiga. Atualize o connector: ele agora envia barras de 1 minuto para /api/ingest/:symbol/bars." }, 410);
   }
 
-  return Response.json({
-    symbol,
-    signalsFound: signals.length,
-    setupsEvaluable: setups.length,
-    ...backtestResult,
-    warnings,
-  });
+  for (const r of ROUTES) {
+    const m = url.pathname.match(r.pattern);
+    if (!m) continue;
+    const entry = r.methods[request.method];
+    if (!entry) return json({ error: `Método ${request.method} não aceito aqui.` }, 405, { Allow: Object.keys(r.methods).join(", ") });
+
+    if (entry.access === "ingest") {
+      if (!env.INGEST_TOKEN) return json({ error: "Servidor sem INGEST_TOKEN configurado — recusando gravação." }, 503);
+      if (!isIngest(request, env)) return json({ error: "Não autorizado." }, 401);
+    }
+    if (entry.access === "read" && !canRead(request, env)) {
+      return json({ error: "Este painel exige a senha de leitura (READ_TOKEN)." }, 401);
+    }
+    const symbols = new Set((env.ALLOWED_SYMBOLS ?? "BTCUSDT").split(",").map((s) => s.trim().toUpperCase()).filter(Boolean));
+    if (r.symbolGroup !== undefined && !symbols.has(m[r.symbolGroup].toUpperCase())) {
+      return json({ error: `Símbolo não suportado: ${m[r.symbolGroup].toUpperCase()}.` }, 400);
+    }
+    const stores = getStores(env, url);
+    if (!stores) {
+      return json(
+        { error: "Banco D1 não configurado neste Worker. Crie o banco, preencha o database_id no wrangler.toml e faça o deploy de novo (veja a Ajuda → Banco de dados)." },
+        503
+      );
+    }
+    try {
+      return await entry.handler({ request, url, env, stores, symbols, waitUntil }, m);
+    } catch (err) {
+      logger.error("Worker", `Falha em ${request.method} ${url.pathname}`, { error: err instanceof Error ? err.message : String(err) });
+      return json({ error: "Falha interna. Tente de novo em instantes." }, 500);
+    }
+  }
+  return json({ error: "Rota não encontrada.", routes: ["/api/health", ...ROUTES.map((r) => r.pattern.source)] }, 404);
 }
 
 export default {
-  async fetch(request: Request, env: Env): Promise<Response> {
-    if (request.method === "OPTIONS") {
-      return withCors(new Response(null, { status: 204 }));
+  async fetch(request: Request, env: Env, ctx?: { waitUntil(p: Promise<unknown>): void }): Promise<Response> {
+    if (request.method === "OPTIONS") return withCors(new Response(null, { status: 204 }));
+
+    // Quem tem token (connector, administrador, leitura) não entra no limite por IP.
+    const trusted = isIngest(request, env) || isAdmin(request, env) || (Boolean(env.READ_TOKEN) && bearer(request, env.READ_TOKEN));
+    if (!trusted && rateLimiter.isRateLimited(rateLimitKey(request.headers.get("CF-Connecting-IP") ?? "unknown"))) {
+      return withCors(json({ error: "Limite de requisições excedido. Tente novamente em instantes." }, 429, { "Retry-After": "30" }));
     }
-
-    const clientIp = request.headers.get("CF-Connecting-IP") ?? "unknown";
-    if (rateLimiter.isRateLimited(clientIp)) {
-      logger.warn("Worker", "Requisição bloqueada por rate limit", { clientIp });
-      return withCors(
-        Response.json(
-          { error: "Limite de requisições excedido. Tente novamente em instantes." },
-          { status: 429 }
-        )
-      );
-    }
-
-    const url = new URL(request.url);
-
-    // Rota de análise consolidada: roda os engines sobre trades reais
-    // armazenados, devolve um resumo único, e grava um sinal no
-    // histórico quando há direção definida (ver handleAnalysisSummary).
-    //   GET /api/analysis/:symbol/summary?hours=1&binSize=1&windowMs=60000&pivotLength=3
-    const analysisMatch = url.pathname.match(/^\/api\/analysis\/([A-Za-z0-9]+)\/summary$/);
-    if (analysisMatch) {
-      const symbol = analysisMatch[1].toUpperCase();
-      if (!ALLOWED_SYMBOLS.has(symbol)) {
-        return withCors(
-          Response.json(
-            { error: `Símbolo não suportado: ${symbol}. Suportados: ${[...ALLOWED_SYMBOLS].join(", ")}` },
-            { status: 400 }
-          )
-        );
-      }
-      try {
-        const response = await handleAnalysisSummary(url, symbol, env);
-        return withCors(response);
-      } catch (err) {
-        logger.error("Worker", "Falha ao gerar resumo de análise", {
-          symbol,
-          error: err instanceof Error ? err.message : String(err),
-        });
-        return withCors(
-          Response.json({ error: "Falha interna ao gerar a análise." }, { status: 500 })
-        );
-      }
-    }
-
-    // Rota de backtesting: avalia o histórico de sinais já gravados
-    // contra o que realmente aconteceu depois, com sampleSize sempre
-    // explícito — nunca uma taxa sem o tamanho da amostra ao lado.
-    //   GET /api/backtest/:symbol/results?hours=24&horizons=1,3,5,10
-    const backtestMatch = url.pathname.match(/^\/api\/backtest\/([A-Za-z0-9]+)\/results$/);
-    if (backtestMatch) {
-      const symbol = backtestMatch[1].toUpperCase();
-      if (!ALLOWED_SYMBOLS.has(symbol)) {
-        return withCors(
-          Response.json(
-            { error: `Símbolo não suportado: ${symbol}. Suportados: ${[...ALLOWED_SYMBOLS].join(", ")}` },
-            { status: 400 }
-          )
-        );
-      }
-      try {
-        const response = await handleBacktestResults(url, symbol, env);
-        return withCors(response);
-      } catch (err) {
-        logger.error("Worker", "Falha ao gerar resultados de backtest", {
-          symbol,
-          error: err instanceof Error ? err.message : String(err),
-        });
-        return withCors(
-          Response.json({ error: "Falha interna ao gerar o backtest." }, { status: 500 })
-        );
-      }
-    }
-
-    // Rotas do gateway (Etapa 2): repassadas diretamente ao Durable Object.
-    //   GET /api/gateway/:symbol/diagnostics
-    //   GET /api/gateway/:symbol/connect
-    //   GET /api/gateway/:symbol/ws   (upgrade websocket para o frontend)
-    //   GET /api/gateway/:symbol/trades?from=...&to=...
-    const gatewayMatch = url.pathname.match(
-      /^\/api\/gateway\/([A-Za-z0-9]+)\/(diagnostics|connect|ws|trades)$/
-    );
-
-    if (!gatewayMatch) {
-      return withCors(
-        Response.json(
-          {
-            error:
-              "Rota não encontrada. Use /api/gateway/:symbol/diagnostics|connect|ws|trades, /api/analysis/:symbol/summary ou /api/backtest/:symbol/results",
-          },
-          { status: 404 }
-        )
-      );
-    }
-
-    const [, rawSymbol, action] = gatewayMatch;
-    const symbol = rawSymbol.toUpperCase();
-
-    if (!ALLOWED_SYMBOLS.has(symbol)) {
-      return withCors(
-        Response.json(
-          { error: `Símbolo não suportado nesta etapa: ${symbol}. Suportados: ${[...ALLOWED_SYMBOLS].join(", ")}` },
-          { status: 400 }
-        )
-      );
-    }
-
-    const id = env.MARKET_DATA_GATEWAY.idFromName(symbol);
-    const stub = env.MARKET_DATA_GATEWAY.get(id);
-
-    const forwardUrl = new URL(request.url);
-    forwardUrl.pathname = `/${action}`;
-    forwardUrl.searchParams.set("symbol", symbol);
-
-    logger.info("Worker", "Roteando requisição para MarketDataGateway", {
-      symbol,
-      action,
-    });
-
-    const doResponse = await stub.fetch(new Request(forwardUrl.toString(), request));
-
-    // Upgrades de WebSocket não podem ter headers CORS reescritos da mesma
-    // forma (status 101) — repassamos diretamente.
-    if (doResponse.status === 101) {
-      return doResponse;
-    }
-
-    return withCors(doResponse);
+    const pending: Promise<unknown>[] = [];
+    const waitUntil = (p: Promise<unknown>) => (ctx?.waitUntil ? ctx.waitUntil(p) : pending.push(p));
+    const resp = await route(request, env, waitUntil);
+    if (pending.length) await Promise.allSettled(pending);
+    return withCors(resp);
   },
 };

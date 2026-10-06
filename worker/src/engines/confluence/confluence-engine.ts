@@ -43,6 +43,12 @@ export interface ConfluenceInput {
   exhaustionEvents: ExhaustionEvent[];
   marketStructureDirection: MarketStructureDirection;
   lastStructuralEventType: StructuralEventType | null;
+  /**
+   * Largura da faixa de preço do Volume Profile. POC/VAH/VAL são a borda
+   * INFERIOR de suas faixas: um preço dentro da faixa do VAH ainda está na
+   * Value Area. Padrão 0 (comportamento antigo).
+   */
+  binSize?: number;
 }
 
 export interface ConfluenceConfig {
@@ -65,8 +71,16 @@ const WEIGHTS = {
   relativeVolumeBoost: 0.5,
 } as const;
 
+/** Teto da contribuição de cada grupo de eventos (várias zonas/eventos próximos não se empilham sem limite). */
+const FACTOR_CAPS = { imbalance: 2, absorption: 1.5, exhaustion: 1 } as const;
+
 const SCORE_CLAMP = 10;
 const NEUTRAL_DEADZONE = 0.5;
+
+/** Número em português (65.123,4) — os motivos aparecem direto no painel. */
+function br(v: number, digits = 2): string {
+  return v.toLocaleString("pt-BR", { minimumFractionDigits: 0, maximumFractionDigits: digits });
+}
 
 function clamp(value: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, value));
@@ -113,53 +127,55 @@ export function computeConfluence(
     reasons.push("Confirmação de continuação (BOS) na estrutura de mercado");
   }
 
-  // --- Volume Profile: posição relativa ao POC ---
+  const bin = input.binSize ?? 0;
+  // --- Volume Profile: posição relativa ao POC (dentro da faixa do POC = no POC) ---
   if (input.poc !== null) {
-    if (input.currentPrice > input.poc) {
+    if (input.currentPrice >= input.poc + (bin > 0 ? bin : Number.MIN_VALUE)) {
       score += WEIGHTS.pocSide;
-      reasons.push(`Preço acima do POC (${input.poc})`);
+      reasons.push(`Preço acima do POC (${br(input.poc)})`);
     } else if (input.currentPrice < input.poc) {
       score -= WEIGHTS.pocSide;
-      reasons.push(`Preço abaixo do POC (${input.poc})`);
+      reasons.push(`Preço abaixo do POC (${br(input.poc)})`);
     }
   }
 
   // --- Volume Profile: rompimento ou proximidade de VAH/VAL ---
   if (input.vah !== null) {
-    if (input.currentPrice > input.vah) {
+    if (input.currentPrice >= input.vah + (bin > 0 ? bin : Number.MIN_VALUE)) {
       score += WEIGHTS.valueAreaBreak;
-      reasons.push(`Preço rompeu acima da Value Area (VAH=${input.vah})`);
-    } else if (input.vah - input.currentPrice <= config.proximityToLevel) {
-      warnings.push(`Aproximando-se da resistência da VAH (${input.vah})`);
+      reasons.push(`Preço rompeu acima da Value Area (VAH=${br(input.vah)})`);
+    } else if (input.vah + bin - input.currentPrice <= config.proximityToLevel) {
+      warnings.push(`Aproximando-se da resistência da VAH (${br(input.vah)})`);
     }
   }
   if (input.val !== null) {
     if (input.currentPrice < input.val) {
       score -= WEIGHTS.valueAreaBreak;
-      reasons.push(`Preço rompeu abaixo da Value Area (VAL=${input.val})`);
+      reasons.push(`Preço rompeu abaixo da Value Area (VAL=${br(input.val)})`);
     } else if (input.currentPrice - input.val <= config.proximityToLevel) {
-      warnings.push(`Aproximando-se do suporte da VAL (${input.val})`);
+      warnings.push(`Aproximando-se do suporte da VAL (${br(input.val)})`);
     }
   }
 
   // --- Order Flow: Delta e Cumulative Delta ---
   if (input.delta > 0) {
     score += WEIGHTS.delta;
-    reasons.push(`Delta positivo no candle atual (${input.delta})`);
+    reasons.push(`Delta positivo no último minuto (${br(input.delta, 3)})`);
   } else if (input.delta < 0) {
     score -= WEIGHTS.delta;
-    reasons.push(`Delta negativo no candle atual (${input.delta})`);
+    reasons.push(`Delta negativo no último minuto (${br(input.delta, 3)})`);
   }
 
   if (input.cumulativeDelta > 0) {
     score += WEIGHTS.cumulativeDelta;
-    reasons.push(`Cumulative Delta positivo (${input.cumulativeDelta}) — pressão compradora acumulada`);
+    reasons.push(`Cumulative Delta positivo (${br(input.cumulativeDelta, 3)}) — pressão compradora acumulada`);
   } else if (input.cumulativeDelta < 0) {
     score -= WEIGHTS.cumulativeDelta;
-    reasons.push(`Cumulative Delta negativo (${input.cumulativeDelta}) — pressão vendedora acumulada`);
+    reasons.push(`Cumulative Delta negativo (${br(input.cumulativeDelta, 3)}) — pressão vendedora acumulada`);
   }
 
   // --- Imbalance: zonas próximas ao preço atual ---
+  let imbalancePart = 0;
   for (const zone of input.imbalanceZones) {
     const isNear =
       input.currentPrice >= zone.fromPrice - config.proximityToLevel &&
@@ -167,57 +183,65 @@ export function computeConfluence(
     if (!isNear) continue;
 
     if (zone.classification === "BUY_IMBALANCE") {
-      score += WEIGHTS.imbalanceZone;
-      reasons.push(`Zona de buy imbalance próxima ao preço atual (${zone.fromPrice}–${zone.toPrice})`);
+      imbalancePart += WEIGHTS.imbalanceZone;
+      reasons.push(`Zona de buy imbalance próxima ao preço atual (${br(zone.fromPrice)}–${br(zone.toPrice)})`);
     } else {
-      score -= WEIGHTS.imbalanceZone;
-      reasons.push(`Zona de sell imbalance próxima ao preço atual (${zone.fromPrice}–${zone.toPrice})`);
+      imbalancePart -= WEIGHTS.imbalanceZone;
+      reasons.push(`Zona de sell imbalance próxima ao preço atual (${br(zone.fromPrice)}–${br(zone.toPrice)})`);
     }
   }
 
+  score += clamp(imbalancePart, -FACTOR_CAPS.imbalance, FACTOR_CAPS.imbalance);
+
   // --- Absorption: hipóteses, ponderadas com peso menor que confirmações diretas ---
+  let absorptionPart = 0;
   for (const event of input.absorptionEvents) {
     if (Math.abs(event.price - input.currentPrice) > config.proximityToLevel) continue;
 
     if (event.type === "POSSIBLE_BUY_ABSORPTION") {
-      score += WEIGHTS.absorption;
+      absorptionPart += WEIGHTS.absorption;
       reasons.push(
         `Possível absorção compradora identificada perto do preço atual (hipótese, não confirmação)`
       );
     } else {
-      score -= WEIGHTS.absorption;
+      absorptionPart -= WEIGHTS.absorption;
       reasons.push(
         `Possível absorção vendedora identificada perto do preço atual (hipótese, não confirmação)`
       );
     }
   }
 
+  score += clamp(absorptionPart, -FACTOR_CAPS.absorption, FACTOR_CAPS.absorption);
+
   // --- Exhaustion: contrapõe o score na direção do movimento que pode estar se exaurindo ---
+  let exhaustionPart = 0;
   for (const event of input.exhaustionEvents) {
     if (Math.abs(event.price - input.currentPrice) > config.proximityToLevel) continue;
 
     if (event.type === "POSSIBLE_BULLISH_EXHAUSTION") {
-      score -= WEIGHTS.exhaustionCounter;
+      exhaustionPart -= WEIGHTS.exhaustionCounter;
       warnings.push(
         "Possível exaustão do movimento de alta — momentum pode estar enfraquecendo (hipótese, não confirmação)."
       );
     } else {
-      score += WEIGHTS.exhaustionCounter;
+      exhaustionPart += WEIGHTS.exhaustionCounter;
       warnings.push(
         "Possível exaustão do movimento de baixa — momentum pode estar enfraquecendo (hipótese, não confirmação)."
       );
     }
   }
 
+  score += clamp(exhaustionPart, -FACTOR_CAPS.exhaustion, FACTOR_CAPS.exhaustion);
+
   // --- Volume relativo (aproximação simples; ver pendência sobre engine dedicado) ---
   if (input.relativeVolume !== null) {
     if (input.relativeVolume >= 1.5 && input.delta !== 0) {
       const boost = input.delta > 0 ? WEIGHTS.relativeVolumeBoost : -WEIGHTS.relativeVolumeBoost;
       score += boost;
-      reasons.push(`Volume acima da média (${input.relativeVolume.toFixed(2)}x) reforçando a direção do delta`);
+      reasons.push(`Volume acima da média (${br(input.relativeVolume, 2)}x) reforçando a direção do delta`);
     } else if (input.relativeVolume < 0.5) {
       warnings.push(
-        `Volume abaixo da média (${input.relativeVolume.toFixed(2)}x) — o movimento pode não ter participação suficiente para se confirmar.`
+        `Volume abaixo da média (${br(input.relativeVolume, 2)}x) — o movimento pode não ter participação suficiente para se confirmar.`
       );
     }
   }

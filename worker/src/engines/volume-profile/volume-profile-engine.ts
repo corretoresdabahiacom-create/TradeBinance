@@ -92,25 +92,7 @@ export function buildVolumeProfile(
   config: VolumeProfileConfig
 ): VolumeProfileResult {
   const binSize = config.binSize;
-  const valueAreaPercent = config.valueAreaPercent ?? 0.7;
-  const minTotalVolume = config.minTotalVolume ?? 0;
-  const warnings: string[] = [];
-
-  if (trades.length === 0) {
-    return {
-      binSize,
-      levels: [],
-      poc: null,
-      vah: null,
-      val: null,
-      hvnPrices: [],
-      lvnPrices: [],
-      totalVolume: 0,
-      tradeCount: 0,
-      insufficientData: true,
-      warnings: ["Nenhum trade fornecido — perfil vazio."],
-    };
-  }
+  if (trades.length === 0) return buildVolumeProfileFromLevels([], config);
 
   // --- Agregação por nível de preço ---
   const levelMap = new Map<number, PriceLevel>();
@@ -127,10 +109,59 @@ export function buildVolumeProfile(
     else level.sellVolume += trade.quantity;
     level.delta = level.buyVolume - level.sellVolume;
   }
+  return buildVolumeProfileFromLevels([...levelMap.values()], config);
+}
+
+/**
+ * Mesmo cálculo de buildVolumeProfile, a partir de níveis JÁ agregados
+ * (ex.: barras de 1 minuto do D1). Níveis com o mesmo preço são somados;
+ * níveis mais finos que `binSize` são reagrupados na faixa correspondente.
+ */
+export function buildVolumeProfileFromLevels(
+  inputLevels: PriceLevel[],
+  config: VolumeProfileConfig
+): VolumeProfileResult {
+  const binSize = config.binSize;
+  const valueAreaPercent = config.valueAreaPercent ?? 0.7;
+  const minTotalVolume = config.minTotalVolume ?? 0;
+  const warnings: string[] = [];
+
+  if (inputLevels.length === 0) {
+    return {
+      binSize,
+      levels: [],
+      poc: null,
+      vah: null,
+      val: null,
+      hvnPrices: [],
+      lvnPrices: [],
+      totalVolume: 0,
+      tradeCount: 0,
+      insufficientData: true,
+      warnings: ["Nenhum trade fornecido — perfil vazio."],
+    };
+  }
+
+  // Chave = índice inteiro da faixa (rápido); o preço arredondado é
+  // calculado UMA vez por faixa, não uma vez por nível de entrada.
+  const levelMap = new Map<number, PriceLevel>();
+  for (const l of inputLevels) {
+    const idx = Math.floor(l.price / binSize + 1e-9);
+    let level = levelMap.get(idx);
+    if (!level) {
+      level = { price: roundToPriceBin(l.price, binSize), totalVolume: 0, buyVolume: 0, sellVolume: 0, delta: 0, tradeCount: 0 };
+      levelMap.set(idx, level);
+    }
+    level.totalVolume += l.totalVolume;
+    level.buyVolume += l.buyVolume;
+    level.sellVolume += l.sellVolume;
+    level.tradeCount += l.tradeCount;
+  }
+  for (const level of levelMap.values()) level.delta = level.buyVolume - level.sellVolume;
 
   const levels = [...levelMap.values()].sort((a, b) => a.price - b.price);
   const totalVolume = levels.reduce((sum, l) => sum + l.totalVolume, 0);
-  const tradeCount = trades.length;
+  const tradeCount = levels.reduce((sum, l) => sum + l.tradeCount, 0);
 
   if (totalVolume < minTotalVolume) {
     warnings.push(

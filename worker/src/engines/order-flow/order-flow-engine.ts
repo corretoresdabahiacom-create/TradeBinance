@@ -61,7 +61,10 @@ export function buildOrderFlowCandles(
 
   interface Bucket {
     windowStart: number;
-    prices: number[];
+    open: number;
+    high: number;
+    low: number;
+    close: number;
     totalVolume: number;
     buyVolume: number;
     sellVolume: number;
@@ -73,10 +76,13 @@ export function buildOrderFlowCandles(
     const windowStart = Math.floor(trade.timestamp / config.windowMs) * config.windowMs;
     let bucket = buckets.get(windowStart);
     if (!bucket) {
-      bucket = { windowStart, prices: [], totalVolume: 0, buyVolume: 0, sellVolume: 0, tradeCount: 0 };
+      bucket = { windowStart, open: trade.price, high: trade.price, low: trade.price, close: trade.price, totalVolume: 0, buyVolume: 0, sellVolume: 0, tradeCount: 0 };
       buckets.set(windowStart, bucket);
     }
-    bucket.prices.push(trade.price);
+    // Sem Math.max(...array): com centenas de milhares de negócios num candle, o spread estoura a pilha.
+    if (trade.price > bucket.high) bucket.high = trade.price;
+    if (trade.price < bucket.low) bucket.low = trade.price;
+    bucket.close = trade.price;
     bucket.totalVolume += trade.quantity;
     bucket.tradeCount += 1;
     if (trade.side === "buy") bucket.buyVolume += trade.quantity;
@@ -93,10 +99,10 @@ export function buildOrderFlowCandles(
     return {
       windowStart: bucket.windowStart,
       windowEnd: bucket.windowStart + config.windowMs,
-      open: bucket.prices[0],
-      high: Math.max(...bucket.prices),
-      low: Math.min(...bucket.prices),
-      close: bucket.prices[bucket.prices.length - 1],
+      open: bucket.open,
+      high: bucket.high,
+      low: bucket.low,
+      close: bucket.close,
       totalVolume: bucket.totalVolume,
       buyVolume: bucket.buyVolume,
       sellVolume: bucket.sellVolume,

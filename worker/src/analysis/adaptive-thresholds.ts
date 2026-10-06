@@ -1,4 +1,5 @@
 import type { OrderFlowCandle } from "../engines/order-flow/order-flow-engine";
+import type { PriceLevel } from "../engines/volume-profile/volume-profile-engine";
 
 export interface AdaptiveThresholds {
   imbalanceMinVolume: number;
@@ -53,12 +54,18 @@ export function percentile(sortedValues: number[], p: number): number {
  * percentis confiáveis — usa um fallback conservador documentado em vez
  * de um percentil calculado sobre uma amostra minúscula.
  */
-export function deriveAdaptiveThresholds(candles: OrderFlowCandle[]): AdaptiveThresholds {
+export function deriveAdaptiveThresholds(candles: OrderFlowCandle[], levels: PriceLevel[] = []): AdaptiveThresholds {
   if (candles.length < 5) {
     return { ...FALLBACK, source: "fallback" };
   }
 
+  // Cada limiar é derivado da MESMA grandeza com que será comparado
+  // (achado da auditoria de out/2026: antes o mínimo de volume do Imbalance
+  // vinha do volume de um CANDLE inteiro, mas é comparado com o volume de
+  // UM NÍVEL de preço — o engine ficava desligado na prática).
   const volumes = candles.map((c) => c.totalVolume).sort((a, b) => a - b);
+  const sideVolumes = candles.flatMap((c) => [c.buyVolume, c.sellVolume]).sort((a, b) => a - b);
+  const levelVolumes = levels.map((l) => l.totalVolume).sort((a, b) => a - b);
   const absDeltas = candles.map((c) => Math.abs(c.delta)).sort((a, b) => a - b);
   const displacements = candles.map((c) => Math.abs(c.close - c.open)).sort((a, b) => a - b);
 
@@ -68,9 +75,13 @@ export function deriveAdaptiveThresholds(candles: OrderFlowCandle[]): AdaptiveTh
   const p90AbsDelta = percentile(absDeltas, 0.9);
   const p50Displacement = percentile(displacements, 0.5);
 
+  const p50LevelVolume = levelVolumes.length > 0 ? percentile(levelVolumes, 0.5) : p50Volume;
+  const p75SideVolume = percentile(sideVolumes, 0.75);
+  void p75Volume;
+
   return {
-    imbalanceMinVolume: p50Volume,
-    absorptionMinAggressiveVolume: p75Volume > 0 ? p75Volume : FALLBACK.absorptionMinAggressiveVolume,
+    imbalanceMinVolume: p50LevelVolume,
+    absorptionMinAggressiveVolume: p75SideVolume > 0 ? p75SideVolume : FALLBACK.absorptionMinAggressiveVolume,
     absorptionMaxPriceDisplacement:
       p50Displacement > 0 ? p50Displacement * 0.5 : FALLBACK.absorptionMaxPriceDisplacement,
     exhaustionMinVolume: p90Volume > 0 ? p90Volume : FALLBACK.exhaustionMinVolume,

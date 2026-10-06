@@ -1,0 +1,100 @@
+import { apiRequest } from "../lib/api";
+import { usePolling } from "./usePolling";
+const GENERAL_TYPES = [
+  "bot_started",
+  "bot_config_error",
+  "eligibility_report",
+  "signal",
+  "entry_rejected",
+  "position_opened",
+  "protection_failed",
+  "position_closed",
+  "risk_halt",
+  "reconciliation",
+  "settings_applied",
+  "error",
+];
+
+export type BotMode = "paper" | "testnet" | "live";
+
+export interface BotEvent {
+  ts: number;
+  mode: BotMode;
+  symbol: string;
+  type: string;
+  severity: "info" | "warning" | "critical";
+  message: string;
+  data?: Record<string, unknown> | null;
+}
+
+export interface EligibilityRow {
+  symbol: string;
+  interval: string;
+  strategyId: string;
+  strategyName: string;
+  eligible: boolean;
+  reason: string;
+  validation: {
+    trades: number;
+    winRatePct: number | null;
+    profitFactor: number | null;
+    expectancyR: number | null;
+    /** Limite inferior (90%) da expectância — ausente em relatórios antigos. */
+    expectancyLowerR?: number | null;
+  };
+  development: { trades: number; expectancyR: number | null };
+}
+
+/**
+ * Lê os eventos do bot (sinais, entradas, fechamentos, relatório de
+ * elegibilidade) do Worker a cada 30 s. Em caso de falha, mantém o último
+ * resultado bom e informa o erro — nunca inventa estado do bot.
+ */
+export function useBotEvents() {
+  const s = usePolling(
+    (signal) =>
+      apiRequest<{ events: BotEvent[] }>("/api/bot/events", {
+        signal,
+        // Eventos da memória de padrões têm consulta própria (são muitos e grandes).
+        params: { limit: 200, hours: 168, types: GENERAL_TYPES.join(",") },
+      }).then((b) => b.events),
+    30_000,
+    []
+  );
+  return { events: s.data, error: s.error };
+}
+
+/** Posições abertas POR símbolo (abertura sem fechamento posterior do mesmo símbolo). */
+export function openPositionsBySymbol(events: BotEvent[]): BotEvent[] {
+  const seen = new Set<string>();
+  const open: BotEvent[] = [];
+  for (const e of events) {
+    if (e.type !== "position_opened" && e.type !== "position_closed") continue;
+    if (seen.has(e.symbol)) continue; // o evento mais recente do símbolo decide
+    seen.add(e.symbol);
+    if (e.type === "position_opened") open.push(e);
+  }
+  return open;
+}
+
+/** Estado derivado dos eventos mais recentes (lista já vem do mais novo ao mais antigo). */
+export function deriveBotState(events: BotEvent[]) {
+  const started = events.find((e) => e.type === "bot_started");
+  const report = events.find((e) => e.type === "eligibility_report");
+  const eligibility = ((report?.data?.results as EligibilityRow[] | undefined) ?? []).slice();
+  const openPositions = openPositionsBySymbol(events);
+  const openPosition = openPositions[0] ?? null;
+  const criticals = events.filter((e) => e.severity === "critical" && Date.now() - e.ts < 24 * 3_600_000);
+  return {
+    mode: (started?.mode ?? events[0]?.mode ?? null) as BotMode | null,
+    startedAt: started?.ts ?? null,
+    report,
+    eligibility,
+    openPosition,
+    openPositions,
+    criticals,
+    signals: events.filter((e) => e.type === "signal").slice(0, 20),
+    trades: events.filter((e) => e.type === "position_opened" || e.type === "position_closed").slice(0, 20),
+    rejections: events.filter((e) => e.type === "entry_rejected").slice(0, 10),
+  };
+}

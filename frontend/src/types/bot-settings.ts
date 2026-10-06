@@ -1,0 +1,74 @@
+/** Espelho (só tipos) de connector/src/patterns/settings.ts — a validação de verdade fica no Worker. */
+export type ProfileId = "equilibrado" | "alta_assertividade";
+export type IndicatorId = "trend" | "rsi" | "volatility" | "volume" | "rangepos" | "funding";
+export type StrategyToggle = "range_breakout" | "liquidity_sweep" | "funding_extreme" | "capitulation_reversal" | "volatility_squeeze";
+
+export interface PatternProfile {
+  targetR: number;
+  minWinRatePct: number;
+  minSamples: number;
+}
+
+export interface BotSettings {
+  version: 1;
+  patternMemory: {
+    enabled: boolean;
+    trade: boolean;
+    activeProfile: ProfileId;
+    indicators: IndicatorId[];
+    learnFromStrategies: boolean;
+  };
+  profiles: Record<ProfileId, PatternProfile>;
+  strategies: StrategyToggle[];
+}
+
+export const PROFILE_LABELS: Record<ProfileId, string> = {
+  equilibrado: "Equilibrado (alvo 1R)",
+  alta_assertividade: "Alta taxa de acerto (alvo curto, 0,75R)",
+};
+
+/** Mesmos limites do validador do Worker/connector (patterns/settings.ts). */
+export const SETTINGS_LIMITS = {
+  targetR: { min: 0.5, max: 5 },
+  minWinRatePct: { min: 30, max: 99 },
+  minSamples: { min: 10, max: 500 },
+  maxIndicators: 4,
+};
+
+export const INDICATOR_LABELS: Record<IndicatorId, string> = {
+  trend: "Tendência (EMA20 × EMA50)",
+  rsi: "RSI 14",
+  volatility: "Volatilidade (ATR%)",
+  volume: "Volume vs. média",
+  rangepos: "Posição no range de 20 candles",
+  funding: "Funding",
+};
+
+export const STRATEGY_LABELS: Record<StrategyToggle, string> = {
+  range_breakout: "Rompimento de range",
+  liquidity_sweep: "Varredura de liquidez",
+  funding_extreme: "Funding extremo",
+  capitulation_reversal: "Reversão por capitulação",
+  volatility_squeeze: "Compressão de volatilidade",
+};
+
+export const PATTERN_LABELS: Record<string, string> = {
+  morning_star: "Estrela da manhã",
+  evening_star: "Estrela da tarde",
+  three_white_soldiers: "Três soldados brancos",
+  three_black_crows: "Três corvos negros",
+  bullish_engulfing: "Engolfo de alta",
+  bearish_engulfing: "Engolfo de baixa",
+  outside_bar: "Outside bar",
+  hammer: "Martelo",
+  shooting_star: "Estrela cadente",
+  marubozu_bull: "Marubozu de alta",
+  marubozu_bear: "Marubozu de baixa",
+  doji: "Doji",
+  inside_bar: "Inside bar",
+  "strategy:range_breakout": "Sinal: rompimento de range",
+  "strategy:liquidity_sweep": "Sinal: varredura de liquidez",
+  "strategy:funding_extreme": "Sinal: funding extremo",
+  "strategy:capitulation_reversal": "Sinal: capitulação",
+  "strategy:volatility_squeeze": "Sinal: compressão",
+};

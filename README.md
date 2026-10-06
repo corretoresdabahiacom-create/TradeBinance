@@ -1,24 +1,59 @@
-# Plataforma de Análise de Mercado (Volume Profile / Order Flow)
+# Trade Binance
 
-Plataforma web de análise de mercado baseada em dados reais da Binance Futures.
-Ver documentação completa da arquitetura em `docs/ARCHITECTURE.md`.
+Painel de análise de fluxo (Volume Profile / Order Flow) e robô de sinais
+e execução para **Binance USDⓈ-M Futures**, com dados reais.
 
-## Regras absolutas
-- Nenhum `Math.random()` ou dado simulado em produção.
-- Sem conexão com a fonte -> exibir `SEM DADOS` / `DESCONECTADO`.
-- Todo cálculo deve ser reproduzível a partir de trades reais.
-- Taxas históricas só aparecem após backtesting documentado + amostra.
+> Não é recomendação de investimento. Nenhum resultado é garantido. Comece
+> em modo papel, depois testnet, e só use dinheiro que aceita perder.
 
-## Estrutura
-- `frontend/` — React + TypeScript + Vite (Cloudflare Pages)
-- `worker/` — Cloudflare Worker + Durable Objects (gateway, engines)
-- `docs/` — arquitetura e decisões técnicas
+## Como funciona
 
-## Estado atual
-Todos os 8 engines estão implementados, testados e **conectados** via
-`worker/src/analysis/market-analysis-pipeline.ts` e a rota
-`GET /api/analysis/:symbol/summary`. O gateway persiste trades reais em
-D1 (com fallback automático em memória se D1 ainda não estiver
-configurado). Falta: criar o banco D1 real na sua conta Cloudflare e
-validar tudo com tráfego real da Binance — ver
-`docs/PRODUCTION_CHECKLIST.md`.
+```
+Binance ──(negócios ao vivo)──▶ connector (Railway, Europa)
+                                  │  agrega em barras de 1 minuto
+                                  │  robô: sinais, memória de padrões, ordens com stop
+                                  ▼
+                               Worker (Cloudflare, plano grátis) ──▶ banco D1
+                                  │  análise recalculada 1× por minuto
+                                  ▼
+                               Painel (Cloudflare Pages)
+```
+
+- `connector/` — Node.js. Conexão real com a Binance, barras de 1 minuto, robô.
+- `worker/` — Cloudflare Worker sem estado + D1. API, análise, histórico.
+- `frontend/` — React + Vite. O painel, com a **Central de Ajuda** (botão Ajuda).
+- `docs/` — arquitetura, checklist de produção e o relatório da auditoria.
+
+## Regras do projeto
+- Nenhum dado simulado em produção. Sem dado real → o painel mostra `Sem dados`.
+- Nenhuma posição sem stop: o robô vigia qualquer estado incerto até ter certeza.
+- Taxa de acerto sempre com a amostra (n), a taxa ajustada e o mínimo provável.
+- Modo, risco, alavancagem e chaves só nas variáveis do connector — o painel não mexe nisso.
+
+## Passo a passo
+Está completo dentro do aplicativo (botão **Ajuda → Instalação**) e resumido aqui:
+
+1. Node.js 20+ e Git; contas na Cloudflare, Railway, GitHub e Binance.
+2. `npm install` em `connector/`, `worker/` e `frontend/`.
+3. Banco: `npx wrangler login` → `npx wrangler d1 create trade-binance-db` →
+   cole o `database_id` em `worker/wrangler.toml` →
+   `npx wrangler d1 execute trade-binance-db --remote --file=./schema.sql`.
+4. Senhas: `npx wrangler secret put INGEST_TOKEN`, `ADMIN_TOKEN` (diferente) e,
+   opcional, `READ_TOKEN`.
+5. `npx wrangler deploy` (Worker) e Cloudflare Pages com `VITE_WORKER_URL` (painel).
+6. Railway, região **EU West (Amsterdam)**, pasta `connector`, `npm start`,
+   variáveis do `connector/.env.example` (comece com `TRADING_MODE=paper`) e
+   `RAILWAY_DEPLOYMENT_DRAINING_SECONDS=30`.
+
+### Teste local
+```bash
+cd worker && cp .dev.vars.example .dev.vars
+npx wrangler d1 execute trade-binance-db --local --file=./schema.sql
+npm run dev                         # http://localhost:8787
+cd ../connector && cp .env.example .env && npm start
+cd ../frontend && npm run dev       # http://localhost:5173
+```
+
+## Testes
+`npx vitest run` em cada pasta (connector, worker, frontend). Ver
+`docs/AUDITORIA-2026-10.md` para o que foi auditado e corrigido.

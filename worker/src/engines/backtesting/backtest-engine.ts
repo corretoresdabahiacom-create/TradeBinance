@@ -31,7 +31,8 @@ export interface BacktestSetup {
 }
 
 export type ExitRuleConfig =
-  | { kind: "excursionOnly" }
+  /** costPct = custo de ida e volta (taxas + slippage) descontado de cada retorno. */
+  | { kind: "excursionOnly"; costPct?: number }
   | { kind: "stopTarget"; stopDistance: number; rMultiple: number };
 
 export interface SetupHorizonOutcome {
@@ -112,7 +113,7 @@ export function evaluateSetupAtHorizon(
 
   if (exitRule.kind === "excursionOnly") {
     const exitPrice = path[path.length - 1].close;
-    const returnPct = computeReturnPct(setup.entryPrice, exitPrice, setup.direction);
+    const returnPct = computeReturnPct(setup.entryPrice, exitPrice, setup.direction) - (exitRule.costPct ?? 0);
     return {
       setup,
       horizon,

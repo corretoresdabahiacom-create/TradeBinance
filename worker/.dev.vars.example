@@ -1,0 +1,20 @@
+# Copie este arquivo para .dev.vars (sem .example) para desenvolvimento
+# local com `wrangler dev`. O .dev.vars é git-ignored — nunca vai pro
+# repositório.
+#
+# O mesmo valor precisa estar no .env do connector.
+INGEST_TOKEN=troque-por-um-valor-aleatorio-longo
+
+# Senha para EDITAR o robô pelo aplicativo (painel "Padrões e robô").
+# Precisa ser DIFERENTE do INGEST_TOKEN. Em produção:
+#   npx wrangler secret put ADMIN_TOKEN
+# Ela só muda a SELEÇÃO de sinais (perfis, acerto mínimo, indicadores);
+# modo real/teste, risco e chaves continuam só no .env do connector.
+ADMIN_TOKEN=troque-por-outro-valor-aleatorio-longo
+
+# Opcional: senha de LEITURA. Com ela, o painel pede a senha antes de
+# mostrar posições, resultados e sinais. Em produção:
+#   npx wrangler secret put READ_TOKEN
+# READ_TOKEN=troque-por-um-terceiro-valor
+
+# Banco local de teste (uma vez): npx wrangler d1 execute trade-binance-db --local --file=./schema.sql

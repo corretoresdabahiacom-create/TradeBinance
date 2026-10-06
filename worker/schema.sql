@@ -1,31 +1,47 @@
--- Schema do banco D1 usado para armazenar trades reais recebidos da
--- Binance. Rodar com:
---   wrangler d1 create market-analysis-db
---   wrangler d1 execute market-analysis-db --file=./schema.sql
--- Depois preencher database_id em wrangler.toml e descomentar o binding.
+-- Esquema do banco D1 do Trade Binance. Rodar UMA vez no banco real:
+--   npx wrangler d1 execute market-analysis-db --remote --file=./schema.sql
+-- (É seguro rodar de novo: tudo usa IF NOT EXISTS.)
+--
+-- Orçamento do plano grátis do D1 (100 mil linhas gravadas e 5 milhões
+-- lidas por dia, 500 MB): o desenho abaixo grava ~10 mil linhas/dia e
+-- apaga dados antigos automaticamente (retenção no Worker).
 
-CREATE TABLE IF NOT EXISTS trades (
-  trade_id TEXT NOT NULL,
+-- Barras de 1 minuto com perfil de volume (ver engines/bars/minute-bars-core.ts).
+-- Substitui a antiga tabela de negócios individuais, que estourava a cota
+-- grátis em ~1 hora. WITHOUT ROWID: cada gravação escreve uma única linha.
+CREATE TABLE IF NOT EXISTS minute_bars (
   symbol TEXT NOT NULL,
-  price REAL NOT NULL,
-  quantity REAL NOT NULL,
-  side TEXT NOT NULL CHECK (side IN ('buy', 'sell')),
-  timestamp INTEGER NOT NULL,
-  PRIMARY KEY (symbol, trade_id)
-);
+  minute INTEGER NOT NULL,
+  open REAL NOT NULL,
+  high REAL NOT NULL,
+  low REAL NOT NULL,
+  close REAL NOT NULL,
+  buy_volume REAL NOT NULL,
+  sell_volume REAL NOT NULL,
+  trade_count INTEGER NOT NULL,
+  first_trade_id TEXT NOT NULL,
+  last_trade_id TEXT NOT NULL,
+  last_trade_ts INTEGER NOT NULL,
+  bin_size REAL NOT NULL,
+  levels_json TEXT NOT NULL,
+  updated_at INTEGER NOT NULL,
+  PRIMARY KEY (symbol, minute)
+) WITHOUT ROWID;
 
--- Índice essencial: todas as consultas dos engines filtram por símbolo e
--- por intervalo de tempo (sessão / últimas X horas / período customizado).
-CREATE INDEX IF NOT EXISTS idx_trades_symbol_timestamp ON trades (symbol, timestamp);
+-- Respostas prontas (análise do minuto, estatística de padrões): uma
+-- leitura de 1 linha em vez de recalcular a cada visita ao painel.
+CREATE TABLE IF NOT EXISTS response_cache (
+  key TEXT PRIMARY KEY,
+  json TEXT NOT NULL,
+  created_at INTEGER NOT NULL
+) WITHOUT ROWID;
 
--- Registro histórico de sinais (Confluence Score) já calculados em tempo
--- real. Sem isto, "assertividade" nunca poderia ser medida de verdade —
--- o Backtesting Engine (Etapa 10) precisa de setups históricos reais, e
--- não existia nenhum mecanismo gravando o que o sistema já "pensou" no
--- passado. Um sinal só é gravado quando confluence.direction != "neutral"
--- e confluence.insufficientData == false (ver worker/src/index.ts).
+-- Histórico de sinais do Confluence Score, gravado UMA vez por minuto
+-- pelo próprio Worker (configuração fixa) quando a barra do minuto fecha.
+-- Antes era gravado quando alguém abria o painel, com parâmetros escolhidos
+-- por quem fazia a requisição — o histórico podia ser distorcido.
 CREATE TABLE IF NOT EXISTS signals (
-  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  id INTEGER PRIMARY KEY,
   symbol TEXT NOT NULL,
   timestamp INTEGER NOT NULL,
   window_ms INTEGER NOT NULL,
@@ -44,3 +60,56 @@ CREATE TABLE IF NOT EXISTS signals (
 );
 
 CREATE INDEX IF NOT EXISTS idx_signals_symbol_timestamp ON signals (symbol, timestamp);
+
+-- Eventos do robô (connector/src/bot): sinais, entradas recusadas (e por
+-- quê), posições, falhas de proteção, relatórios. Nenhuma chave de API.
+CREATE TABLE IF NOT EXISTS bot_events (
+  id INTEGER PRIMARY KEY,
+  ts INTEGER NOT NULL,
+  mode TEXT NOT NULL CHECK (mode IN ('paper', 'testnet', 'live')),
+  symbol TEXT NOT NULL,
+  type TEXT NOT NULL,
+  severity TEXT NOT NULL CHECK (severity IN ('info', 'warning', 'critical')),
+  message TEXT NOT NULL,
+  data_json TEXT
+);
+
+CREATE INDEX IF NOT EXISTS idx_bot_events_ts ON bot_events (ts);
+CREATE INDEX IF NOT EXISTS idx_bot_events_type_ts ON bot_events (type, ts);
+
+-- Memória de padrões: cada ocorrência REAL de um padrão de vela ou sinal
+-- de estratégia, com o contexto dos indicadores e o desfecho medido.
+-- mfe_r = maior excursão a favor (em R) ANTES do stop — permite calcular o
+-- resultado de qualquer alvo. A chave única impede duplicar reenvios.
+CREATE TABLE IF NOT EXISTS pattern_occurrences (
+  id INTEGER PRIMARY KEY,
+  symbol TEXT NOT NULL,
+  interval TEXT NOT NULL,
+  source TEXT NOT NULL CHECK (source IN ('candle', 'strategy')),
+  pattern TEXT NOT NULL,
+  direction TEXT NOT NULL CHECK (direction IN ('LONG', 'SHORT')),
+  signal_time INTEGER NOT NULL,
+  trend TEXT NOT NULL,
+  rsi TEXT NOT NULL,
+  volatility TEXT NOT NULL,
+  volume TEXT NOT NULL,
+  rangepos TEXT NOT NULL,
+  funding TEXT NOT NULL,
+  risk_pct REAL NOT NULL,
+  mfe_r REAL NOT NULL,
+  stopped INTEGER NOT NULL,
+  stop_r REAL NOT NULL,
+  end_r REAL NOT NULL,
+  hold_candles INTEGER NOT NULL,
+  UNIQUE (symbol, interval, pattern, direction, signal_time)
+);
+
+CREATE INDEX IF NOT EXISTS idx_pattern_occ_combo_time ON pattern_occurrences (symbol, interval, signal_time);
+
+-- Configurações do robô editadas no aplicativo (uma linha só).
+-- Só ajustes de SELEÇÃO de sinais: modo, risco e chaves nunca ficam aqui.
+CREATE TABLE IF NOT EXISTS bot_settings (
+  id INTEGER PRIMARY KEY CHECK (id = 1),
+  settings_json TEXT NOT NULL,
+  updated_at INTEGER NOT NULL
+);
