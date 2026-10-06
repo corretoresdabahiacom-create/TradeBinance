@@ -15,6 +15,7 @@ import {
   type ProfileId,
   type SettingsStore,
 } from "./lib/bot-settings";
+import { D1ControlStore, InMemoryControlStore, validateControl, type ControlStore } from "./lib/bot-control";
 import { D1PatternStore, evaluateGroup, InMemoryPatternStore, parseOccurrence, pooledRates, type PatternStore } from "./lib/pattern-repository";
 import { runAnalysisFromBars, DEFAULT_ANALYSIS_CONFIG, type FullAnalysisConfig, type MarketAnalysisSummary } from "./analysis/market-analysis-pipeline";
 import { BAR_MS, candlesFromBars, parseMinuteBar, type MinuteBar } from "./engines/bars/minute-bars";
@@ -100,6 +101,7 @@ interface Stores {
   events: BotEventStore;
   patterns: PatternStore;
   settings: SettingsStore;
+  control: ControlStore;
   persistent: boolean;
 }
 
@@ -110,6 +112,7 @@ const memory: Stores = {
   events: new InMemoryBotEventStore(),
   patterns: new InMemoryPatternStore(),
   settings: new InMemorySettingsStore(),
+  control: new InMemoryControlStore(),
   persistent: false,
 };
 
@@ -132,6 +135,7 @@ function getStores(env: Env, url: URL): Stores | null {
       events: new D1BotEventStore(db),
       patterns: new D1PatternStore(db),
       settings: new D1SettingsStore(db),
+      control: new D1ControlStore(db),
       persistent: true,
     };
   }
@@ -620,6 +624,25 @@ async function handleSettingsPut(ctx: Ctx): Promise<Response> {
   return json({ settings: v.settings, updatedAt: now });
 }
 
+async function handleControlGet(ctx: Ctx): Promise<Response> {
+  const { control, updatedAt } = await ctx.stores.control.get();
+  return json({ control, updatedAt, editable: adminEnabled(ctx.env) });
+}
+
+async function handleControlPut(ctx: Ctx): Promise<Response> {
+  if (!adminEnabled(ctx.env)) {
+    return json({ error: "Controle desligado: configure um ADMIN_TOKEN (diferente do INGEST_TOKEN) no Worker." }, 503);
+  }
+  if (!isAdmin(ctx.request, ctx.env)) return json({ error: "Senha de administrador incorreta." }, 401);
+  const parsed = await readJson(ctx.request);
+  if (!parsed.ok) return parsed.resp;
+  const v = validateControl((parsed.body as { control?: unknown } | null)?.control);
+  if (!v.ok) return json({ error: "Controle inválido.", errors: v.errors }, 400);
+  const now = Date.now();
+  await ctx.stores.control.put(v.control, now);
+  return json({ control: v.control, updatedAt: now });
+}
+
 // ── Roteamento ────────────────────────────────────────────────────────────
 
 type Access = "public" | "read" | "ingest";
@@ -643,6 +666,13 @@ const ROUTES: Route[] = [
     methods: {
       GET: { access: "read", handler: (c) => handleSettingsGet(c) },
       PUT: { access: "public", handler: (c) => handleSettingsPut(c) }, // a própria rota exige ADMIN_TOKEN
+    },
+  },
+  {
+    pattern: /^\/api\/bot\/control$/,
+    methods: {
+      GET: { access: "read", handler: (c) => handleControlGet(c) },
+      PUT: { access: "public", handler: (c) => handleControlPut(c) }, // a própria rota exige ADMIN_TOKEN
     },
   },
 ];

@@ -7,6 +7,10 @@ import { Level3Detail } from "../components/Level3Detail";
 import { BotCriticalBanner } from "../components/BotPanel";
 import { SectionBoundary } from "../components/ErrorBoundary";
 import { useBotEvents } from "../hooks/useBotEvents";
+import { useBotControl } from "../hooks/useBotControl";
+import { EmergencyBar } from "../components/EmergencyBar";
+import { AwaySummary } from "../components/AwaySummary";
+import { InstallButton } from "../components/InstallButton";
 import { HelpButton, HelpLink, HelpProvider } from "../help/HelpContext";
 import { getReadToken, setReadToken, WORKER_URL_ERROR } from "../lib/api";
 import { fmtTime } from "../lib/format";
@@ -50,6 +54,7 @@ export function MarketDashboardPage({ symbol = "BTCUSDT" }: MarketDashboardPageP
   const diag = useGatewayDiagnostics(symbol);
   const { summary, status: analysisStatus, error: analysisError } = useMarketAnalysis(symbol);
   const { events: botEvents, error: botError } = useBotEvents();
+  const botControl = useBotControl();
 
   const confluenceScore = summary?.confluence?.score ?? null;
   const direction = summary?.confluence?.direction ?? null;
@@ -76,7 +81,10 @@ export function MarketDashboardPage({ symbol = "BTCUSDT" }: MarketDashboardPageP
               <HelpLink section="barra-superior" label="barra superior e cartões" />
             </span>
           </div>
-          <HelpButton />
+          <div style={{ display: "flex", gap: 8, alignItems: "flex-start" }}>
+            <InstallButton />
+            <HelpButton />
+          </div>
         </header>
 
         {WORKER_URL_ERROR && (
@@ -85,6 +93,21 @@ export function MarketDashboardPage({ symbol = "BTCUSDT" }: MarketDashboardPageP
           </div>
         )}
         {needsReadToken && <ReadTokenGate />}
+
+        <SectionBoundary name="controle do robô">
+          <EmergencyBar
+            control={botControl.control}
+            updatedAt={botControl.updatedAt}
+            editable={botControl.editable}
+            loadError={botControl.error}
+            events={botEvents ?? []}
+            save={botControl.save}
+          />
+        </SectionBoundary>
+
+        <SectionBoundary name="resumo do que aconteceu fora">
+          <AwaySummary events={botEvents ?? []} loaded={botEvents !== null} />
+        </SectionBoundary>
 
         <SectionBoundary name="alertas do robô">
           <BotCriticalBanner events={botEvents} />

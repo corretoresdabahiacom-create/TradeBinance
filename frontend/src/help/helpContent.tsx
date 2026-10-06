@@ -615,6 +615,41 @@ export const HELP_SECTIONS: Array<HelpSection & { group: (typeof HELP_GROUPS)[nu
     ),
   },
   {
+    id: "emergencia",
+    group: "Robô",
+    title: "Botões de emergência, desconectar e app instalado",
+    keywords: "emergencia pausar parar bloquear desconectar conta binance computador desligado celular instalar icone pwa enquanto voce esteve fora",
+    body: (
+      <>
+        <p>
+          O robô roda no <strong>Railway</strong> (na nuvem), não no seu computador. Pode desligar o PC e o celular: ele continua observando o mercado e
+          registrando tudo. Ao abrir o aplicativo de novo, o cartão <strong>“Enquanto você esteve fora”</strong> resume sinais, operações, resultado e
+          alertas desde a sua última visita.
+        </p>
+        <Defs
+          items={[
+            ["Pausar", "Nenhuma entrada nova. Posições abertas seguem com stop e acompanhadas."],
+            ["EMERGÊNCIA", "Bloqueia tudo e fecha a mercado as posições que o próprio robô abriu. Posições que você abriu à mão na Binance não são tocadas (só ficam com stop)."],
+            ["Desconectar conta", "Faz a emergência e depois o robô para de usar a sua conta (nem saldo, nem ordens). Só observa o mercado. Para cortar de vez, apague também a chave em Binance → Gerenciamento de API."],
+            ["Liberar / reconectar", "Volta a operar, com as mesmas travas de risco de sempre."],
+          ]}
+        />
+        <p>
+          Todo botão pede a senha de administrador (<C>ADMIN_TOKEN</C>). O comando fica salvo no Worker e o robô lê a cada ~10 segundos; a barra mostra
+          “robô confirmou às …” quando ele obedeceu. Se o Worker ficar fora do ar, o robô mantém o último estado (se estava em emergência, continua).
+        </p>
+        <Note kind="warn">
+          Em emergência real, o app da Binance continua sendo o caminho mais direto para fechar qualquer posição. Estes botões garantem que o robô
+          pare e não abra nada novo.
+        </Note>
+        <p>
+          <strong>Instalar o app:</strong> no computador (Chrome/Edge) use o botão <strong>Instalar app</strong> no topo; no Android, “Instalar app” ou
+          “Adicionar à tela inicial”; no iPhone/iPad, Compartilhar → “Adicionar à Tela de Início”. O ícone abre o painel em janela própria.
+        </p>
+      </>
+    ),
+  },
+  {
     id: "vigilancia",
     group: "Robô",
     title: "Vigilância de posições (proteção contra falhas)",

@@ -38,6 +38,7 @@ const ALLOWED_TYPES = new Set([
   "pattern_signal",
   "pattern_report",
   "settings_applied",
+  "control_applied",
   "error",
 ]);
 

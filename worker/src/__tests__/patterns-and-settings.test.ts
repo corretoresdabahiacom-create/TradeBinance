@@ -59,6 +59,19 @@ describe("validador de configurações — Worker e connector são idênticos", 
   });
 });
 
+describe("controle de emergência — cópias do validador", () => {
+  it("as duas cópias do validador são idênticas", () => {
+    const body = (p: string) => {
+      const t = readFileSync(p, "utf8");
+      const start = t.indexOf("export type HaltMode");
+      const end = t.indexOf("export interface ControlStore");
+      const stop = end === -1 ? t.indexOf("export class ControlSource") : end;
+      return t.slice(start, stop).trim();
+    };
+    expect(body(resolve(__dirname, "../lib/bot-control.ts"))).toBe(body(resolve(__dirname, "../../../connector/src/bot/control.ts")));
+  });
+});
+
 describe("ocorrências de padrão — validação e cálculo", () => {
   it("recusa linha malformada (nunca grava lixo)", () => {
     expect(parseOccurrence(row(1))).not.toBeNull();
@@ -196,5 +209,26 @@ describe("rotas de padrões e configurações", () => {
       { INGEST_TOKEN: "x", ADMIN_TOKEN: "x", ALLOW_MEMORY_STORE: "true" }
     );
     expect(r.status).toBe(503);
+  });
+
+  describe("controle de emergência (rotas)", () => {
+    const put = (control: unknown, token = "admin-secreto", ip = "10.2.0.1") =>
+      worker.fetch(req("/api/bot/control", { method: "PUT", headers: { Authorization: `Bearer ${token}` }, body: JSON.stringify({ control }) }, ip), env);
+
+    it("só o ADMIN_TOKEN muda o controle; o do connector não serve", async () => {
+      expect((await put({ halt: "emergency", disconnect: false }, "ingest-secreto")).status).toBe(401);
+      expect((await put({ halt: "emergency", disconnect: false })).status).toBe(200);
+      const read = (await (await worker.fetch(req("/api/bot/control", {}, "10.2.0.2"), env)).json()) as { control: { halt: string }; updatedAt: number };
+      expect(read.control.halt).toBe("emergency");
+      expect(read.updatedAt).toBeGreaterThan(0);
+    });
+
+    it("desconectar implica emergência e valores inválidos são recusados", async () => {
+      const r = (await (await put({ halt: "none", disconnect: true }, "admin-secreto", "10.2.0.3")).json()) as { control: { halt: string; disconnect: boolean } };
+      expect(r.control).toEqual({ halt: "emergency", disconnect: true });
+      expect((await put({ halt: "talvez", disconnect: false }, "admin-secreto", "10.2.0.4")).status).toBe(400);
+      expect((await put({ halt: "none" }, "admin-secreto", "10.2.0.5")).status).toBe(400);
+      await put({ halt: "none", disconnect: false }, "admin-secreto", "10.2.0.6"); // deixa liberado
+    });
   });
 });

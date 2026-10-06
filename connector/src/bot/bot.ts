@@ -11,6 +11,7 @@ import { decisionToSignal, directionLabel, PatternEngine, type PendingBase } fro
 import { SettingsSource, uploadOccurrences } from "../patterns/worker-sync";
 import { DEFAULT_SETTINGS, type BotSettings } from "../patterns/settings";
 import type { Candle, StrategySignal } from "../signals/types";
+import { ControlSource, DEFAULT_CONTROL, type ControlState } from "./control";
 import { redactConfig, type BotConfig } from "./config";
 import { EventReporter } from "./events";
 import { ExchangeExecutor, PaperExecutor, type CheckOutcome, type Executor, type GuardTicket, type ManagedPosition } from "./executors";
@@ -33,6 +34,8 @@ const MAX_SIGNAL_AGE_MS = 120_000;
 const ELIGIBILITY_REFRESH_MS = 24 * 3_600_000;
 const FUNDING_CACHE_MS = 10 * 60_000;
 const SETTINGS_POLL_MS = 60_000;
+/** O botão de emergência é lido com frequência própria: precisa agir em segundos, não a cada ciclo. */
+const CONTROL_POLL_MS = 10_000;
 const PATTERN_REPORT_MS = 60 * 60_000;
 const OCCURRENCE_UPLOAD_MS = 30_000;
 /** Combo da memória de padrões na lista de elegibilidade. */
@@ -42,6 +45,8 @@ export interface WorkerLink {
   workerUrl: string;
   token: string;
   fetchImpl?: typeof fetch;
+  /** Só para testes: intervalo de leitura do botão de emergência. */
+  controlPollMs?: number;
 }
 
 /**
@@ -75,6 +80,13 @@ export class TradingBot {
   private eligible = new Set<string>();
   private eligibilityAt = 0;
   private readonly settingsSource: SettingsSource | null;
+  private readonly controlSource: ControlSource | null;
+  private control: ControlState = DEFAULT_CONTROL;
+  private controlTimer: ReturnType<typeof setInterval> | null = null;
+  /** Enquanto aplica um comando de controle (fechar posições etc.), o ciclo normal espera. */
+  private controlBusy = false;
+  /** false = desconectado pelo aplicativo: nenhuma chamada privada à conta. */
+  private accountReady = false;
   private readonly patterns: PatternEngine;
   private readonly fundingHistory = new Map<string, Array<{ fundingTime: number; fundingRate: number }>>();
   private patternEligible = new Set<string>();
@@ -95,6 +107,7 @@ export class TradingBot {
     private readonly worker: WorkerLink | null = null
   ) {
     this.settingsSource = worker ? new SettingsSource(worker.workerUrl, worker.fetchImpl, worker.token) : null;
+    this.controlSource = worker ? new ControlSource(worker.workerUrl, worker.fetchImpl, worker.token) : null;
     const maxDays = cfg.patternHistoryDays + 2;
     this.patterns = new PatternEngine(
       () => this.activeStrategies(),
@@ -230,19 +243,17 @@ export class TradingBot {
       config: redactConfig(this.cfg),
     });
 
+    // O estado do botão de emergência vem ANTES de qualquer chamada à conta:
+    // se o usuário desconectou enquanto o robô estava fora, nem encosta nela.
+    await this.pollControl();
+    const offline = this.control.disconnect;
+
     // Relógio da Binance também no papel: decide "candle fechado" pelo
     // horário do servidor, não pelo relógio da máquina.
     try {
       await this.trading.syncTime();
     } catch (err) {
       if (this.cfg.mode !== "paper") throw err;
-    }
-    if (this.cfg.mode !== "paper") {
-      if (await this.trading.isHedgeMode()) {
-        throw new Error(
-          "A conta está em Hedge Mode. O bot exige One-way Mode (Binance Futures → Preferências → Modo de Posição)."
-        );
-      }
     }
 
     const info = await this.trading.exchangeInfo();
@@ -252,12 +263,13 @@ export class TradingBot {
     await this.syncSettings(true);
     await this.bootstrapPatterns();
 
-    const balance = await this.executor.balance();
-    this.risk = createRiskState(balance, Date.now());
-    if (this.cfg.mode !== "paper") await this.restoreTodayFromExchange(balance);
-
-    await this.reconcile(true);
+    if (offline) {
+      this.risk = createRiskState(0, Date.now()); // sem conta: só observa o mercado até reconectarem
+    } else {
+      await this.connectAccount(true);
+    }
     if (this.stopRequested) return; // pediram para parar durante a inicialização
+    this.controlTimer = setInterval(() => void this.pollControl(), this.worker?.controlPollMs ?? CONTROL_POLL_MS);
     this.running = true;
     void this.tick();
   }
@@ -267,7 +279,105 @@ export class TradingBot {
     this.stopRequested = true;
     this.running = false;
     if (this.timer) clearTimeout(this.timer);
+    if (this.controlTimer) clearInterval(this.controlTimer);
     if (this.tickInFlight) await this.tickInFlight.catch(() => undefined);
+  }
+
+  /** Primeira ligação (ou religação) com a conta: modo de posição, saldo, dia de hoje e posições existentes. */
+  private async connectAccount(atStartup: boolean): Promise<void> {
+    if (this.cfg.mode !== "paper" && (await this.trading.isHedgeMode())) {
+      throw new Error("A conta está em Hedge Mode. O bot exige One-way Mode (Binance Futures → Preferências → Modo de Posição).");
+    }
+    const balance = await this.executor.balance();
+    this.risk = createRiskState(balance, Date.now());
+    if (this.cfg.mode !== "paper") await this.restoreTodayFromExchange(balance);
+    await this.reconcile(atStartup);
+    this.accountReady = true;
+  }
+
+  /** Entradas novas bloqueadas pelo aplicativo (pausa, emergência ou conta desconectada)? */
+  private controlBlocksEntries(): string | null {
+    if (this.control.disconnect) return "Conta desconectada pelo aplicativo — nenhuma operação.";
+    if (this.control.halt === "emergency") return "Botão de emergência acionado — nenhuma operação.";
+    if (this.control.halt === "pause") return "Robô pausado pelo aplicativo — nenhuma entrada nova.";
+    return null;
+  }
+
+  /** Lê o controle no Worker e, se mudou, aplica. Nunca roda duas vezes ao mesmo tempo. */
+  private async pollControl(): Promise<void> {
+    if (!this.controlSource || this.controlBusy) return;
+    const { changed, errors } = await this.controlSource.refresh();
+    if (errors?.length && Date.now() - this.settingsErrorAt > 30 * 60_000 && this.control.halt !== "none") {
+      // Só avisa se já havia bloqueio: manter o bloqueio por falha de rede é o comportamento seguro, mas precisa estar visível.
+      this.settingsErrorAt = Date.now();
+      this.events.emit(this.primarySymbol, "error", "warning", `Não foi possível ler o controle do aplicativo (${errors.join("; ")}). O robô mantém o último estado: ${this.control.halt}.`);
+    }
+    if (!changed) return;
+    this.controlBusy = true;
+    try {
+      if (this.tickInFlight) await this.tickInFlight.catch(() => undefined);
+      await this.applyControl(this.controlSource.get());
+    } catch (err) {
+      this.events.emit(this.primarySymbol, "error", "critical", `Falha ao aplicar o controle do aplicativo: ${(err as Error).message}`);
+    } finally {
+      this.controlBusy = false;
+      if (this.running) {
+        // Age já, sem esperar o próximo ciclo — e sem criar uma segunda cadeia de ciclos.
+        if (this.timer) clearTimeout(this.timer);
+        void this.tick();
+      }
+    }
+  }
+
+  private async applyControl(next: ControlState): Promise<void> {
+    const prev = this.control;
+    this.control = next;
+    const sym = this.primarySymbol;
+    if (next.disconnect) {
+      this.events.emit(sym, "control_applied", "critical", "Conta DESCONECTADA pelo aplicativo: fechando as posições do robô e parando de usar a conta.", { control: next });
+      await this.flattenOwnPositions();
+      if (this.accountReady) await this.reconcile(); // posições alheias saem com stop garantido antes de largar a conta
+      this.accountReady = false;
+      this.events.emit(sym, "control_applied", "warning", "Conta desconectada. O robô segue só observando o mercado. Para voltar, use Reconectar no aplicativo.", { control: next });
+      return;
+    }
+    if (next.halt === "emergency") {
+      this.events.emit(sym, "control_applied", "critical", "EMERGÊNCIA acionada no aplicativo: entradas bloqueadas e posições do robô sendo fechadas a mercado.", { control: next });
+      await this.flattenOwnPositions();
+      return;
+    }
+    if (next.halt === "pause") {
+      this.events.emit(sym, "control_applied", "warning", "Robô PAUSADO pelo aplicativo: nenhuma entrada nova. Posições abertas seguem protegidas e acompanhadas.", { control: next });
+      return;
+    }
+    // Liberado
+    if (prev.disconnect && !this.accountReady) {
+      await this.connectAccount(false);
+      this.events.emit(sym, "control_applied", "info", "Conta reconectada e robô liberado pelo aplicativo.", { control: next });
+    } else {
+      this.events.emit(sym, "control_applied", "info", "Robô liberado pelo aplicativo: voltou a operar normalmente.", { control: next });
+    }
+  }
+
+  /**
+   * Fecha a mercado as posições que o PRÓPRIO robô abriu. Posições de
+   * outra origem (abertas à mão na Binance) não são tocadas — só ficam
+   * garantidas com stop —, como em todo o resto do robô.
+   */
+  private async flattenOwnPositions(): Promise<void> {
+    const now = Date.now();
+    for (const [symbol, pos] of [...this.positions]) {
+      try {
+        const out = await this.executor.closeAtMarket(pos, this.rules.get(symbol)!, "emergencia");
+        this.finishClose(pos, out, now);
+      } catch (err) {
+        this.events.emit(symbol, "protection_failed", "critical", `Não consegui fechar ${symbol} na emergência: ${(err as Error).message}. O stop na Binance continua valendo — confira na corretora.`);
+      }
+    }
+    const others = [...this.guards.keys()];
+    if (others.length > 0) {
+      this.events.emit(this.primarySymbol, "control_applied", "warning", `Posição(ões) sem dono claro (${others.join(", ")}) NÃO foram fechadas pelo robô — seguem só com o stop. Confira na Binance.`);
+    }
   }
 
   /**
@@ -484,16 +594,27 @@ export class TradingBot {
   private async tickBody(): Promise<void> {
     if (!this.running) return;
     try {
+      if (this.controlBusy) return; // aplicando um comando do aplicativo; o ciclo volta logo depois
+      if (!this.control.disconnect && !this.accountReady) {
+        try {
+          await this.connectAccount(false); // religação que falhou antes: tenta de novo
+        } catch (err) {
+          this.events.emit(this.primarySymbol, "error", "warning", `Não consegui (re)ligar a conta: ${(err as Error).message}`);
+        }
+      }
       const now = Date.now();
-      const balance = await this.executor.balance();
-      if (rollDayIfNeeded(this.risk, now, balance)) {
+      const offline = this.control.disconnect || !this.accountReady;
+      const balance = offline ? 0 : await this.executor.balance();
+      if (!offline && rollDayIfNeeded(this.risk, now, balance)) {
         this.events.emit(this.primarySymbol, "risk_halt", "info", "Novo dia (UTC): contadores diários zerados.");
       }
       if (now - this.eligibilityAt > ELIGIBILITY_REFRESH_MS) await this.refreshEligibility();
       await this.syncSettings();
       if (now - this.patternReportAt > PATTERN_REPORT_MS) this.publishPatternReport("Relatório periódico da memória de padrões.");
       void this.uploadPatternOccurrences();
-      await this.reconcile();
+      if (!offline) await this.reconcile();
+      // Posição que o robô "reassumiu" depois da emergência também é fechada.
+      if (!offline && this.control.halt === "emergency" && this.positions.size > 0) await this.flattenOwnPositions();
 
       for (const symbol of this.cfg.symbols) {
         for (const interval of this.cfg.intervals) {
@@ -631,6 +752,11 @@ export class TradingBot {
 
   private async tryEnter(signal: StrategySignal, now: number): Promise<void> {
     const symbol = signal.symbol;
+    const blocked = this.controlBlocksEntries();
+    if (blocked) {
+      this.events.emit(symbol, "entry_rejected", "info", blocked, { strategyId: signal.strategyId });
+      return;
+    }
     const gate = canOpenPosition(this.risk, this.limits, symbol, now);
     if (!gate.ok) {
       this.events.emit(symbol, "entry_rejected", "info", gate.reason, { strategyId: signal.strategyId });

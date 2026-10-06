@@ -20,8 +20,8 @@ export function fmtNum(v: number | null | undefined, digits = 2, minDigits = dig
 /** Preço com 2 casas fixas e separador de milhar: 65.123,40 */
 export const fmtPrice = (v: number | null | undefined) => fmtNum(v, 2, 2);
 
-/** Volume em BTC (até 3 casas). */
-export const fmtVol = (v: number | null | undefined) => fmtNum(v, 3, 0);
+/** Volume em BTC, sempre com 3 casas (0,500 / 19,308) — assim os números alinham e não parecem de grandezas diferentes. */
+export const fmtVol = (v: number | null | undefined) => fmtNum(v, 3, 3);
 
 export const fmtPct = (v: number | null | undefined, digits = 0) => (v === null || v === undefined ? "—" : `${fmtNum(v, digits, digits)}%`);
 

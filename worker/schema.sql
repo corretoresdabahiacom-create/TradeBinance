@@ -1,5 +1,5 @@
 -- Esquema do banco D1 do Trade Binance. Rodar UMA vez no banco real:
---   npx wrangler d1 execute market-analysis-db --remote --file=./schema.sql
+--   npx wrangler d1 execute trade-binance-db --remote --file=./schema.sql
 -- (É seguro rodar de novo: tudo usa IF NOT EXISTS.)
 --
 -- Orçamento do plano grátis do D1 (100 mil linhas gravadas e 5 milhões
@@ -111,5 +111,14 @@ CREATE INDEX IF NOT EXISTS idx_pattern_occ_combo_time ON pattern_occurrences (sy
 CREATE TABLE IF NOT EXISTS bot_settings (
   id INTEGER PRIMARY KEY CHECK (id = 1),
   settings_json TEXT NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+
+-- Botão de emergência / desconectar conta (uma linha só). O Worker também
+-- cria esta tabela sozinho se faltar, mas rodar o schema deixa tudo explícito.
+CREATE TABLE IF NOT EXISTS bot_control (
+  id INTEGER PRIMARY KEY CHECK (id = 1),
+  halt TEXT NOT NULL,
+  disconnect INTEGER NOT NULL,
   updated_at INTEGER NOT NULL
 );

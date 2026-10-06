@@ -101,6 +101,23 @@ numéricos que viravam 0 ao apagar; tooltips fora da tela no celular;
 números sem formatação brasileira; erro numa seção apagava o painel inteiro;
 `lightweight-charts` instalado sem uso; sem favicon.
 
+## Controle de emergência, desconectar conta e app instalável (2026-10-06)
+
+- **Botões no painel** (Pausar, EMERGÊNCIA, Desconectar conta, Liberar): só com `ADMIN_TOKEN`.
+  O estado fica no Worker (`bot_control`, criada sozinha se faltar) e o robô lê a cada 10 s,
+  então vale com o computador desligado e sobrevive a reinício do robô.
+- **Pausa**: sem entradas novas. **Emergência**: sem entradas e fecha a mercado só as posições
+  que o próprio robô abriu (as alheias seguem com stop, como em todo o robô).
+  **Desconectar**: emergência + o robô deixa de fazer qualquer chamada privada à conta.
+  Falha de rede ao ler o controle mantém o ÚLTIMO estado (emergência não se "perde").
+- **Resumo "Enquanto você esteve fora"** e **app instalável** (manifesto, ícones, service worker que
+  guarda só a casca e nunca dados).
+- Corrigido: volume com casas decimais variáveis (`0,5` × `19,308`) → sempre 3 casas;
+  cabeçalho do `schema.sql` apontava para o nome antigo do banco.
+- Testes novos: connector (pausa, emergência com posição aberta, desconectar/reconectar), Worker
+  (rotas, permissões, validador idêntico nas duas cópias), painel (resumo e formatação).
+  Verificado também no navegador contra o Worker local com D1.
+
 ## O que NÃO foi possível verificar
 
 - Nada foi executado contra a Binance real (a rede do ambiente de

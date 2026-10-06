@@ -12,6 +12,7 @@ const GENERAL_TYPES = [
   "risk_halt",
   "reconciliation",
   "settings_applied",
+  "control_applied",
   "error",
 ];
 

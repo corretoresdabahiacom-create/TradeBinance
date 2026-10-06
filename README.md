@@ -24,6 +24,12 @@ Binance ──(negócios ao vivo)──▶ connector (Railway, Europa)
 - `frontend/` — React + Vite. O painel, com a **Central de Ajuda** (botão Ajuda).
 - `docs/` — arquitetura, checklist de produção e o relatório da auditoria.
 
+## Controle de emergência e app instalado
+
+O robô roda na nuvem (Railway): o computador não precisa ficar ligado. No painel há **Pausar**, **EMERGÊNCIA**,
+**Desconectar conta** e **Liberar** (pedem o `ADMIN_TOKEN`), o cartão **Enquanto você esteve fora** e o botão
+**Instalar app** (ícone na área de trabalho e no celular).
+
 ## Regras do projeto
 - Nenhum dado simulado em produção. Sem dado real → o painel mostra `Sem dados`.
 - Nenhuma posição sem stop: o robô vigia qualquer estado incerto até ter certeza.

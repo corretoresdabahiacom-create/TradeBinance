@@ -43,6 +43,8 @@ precisa ser confirmado com suas próprias mãos antes de ir ao ar.
       ao IP, de preferência numa subconta.
 - [ ] Conta em One-way Mode; Railway na região EU West (Amsterdã).
 - [ ] Testar o kill switch (`BOT_KILL_SWITCH=true`) antes de precisar.
+- [ ] Testar no painel, em papel: Pausar → Liberar → EMERGÊNCIA → Desconectar → Reconectar, e ver "robô confirmou às …".
+- [ ] Rodar o `schema.sql` de novo (tabela `bot_control`; o Worker também a cria sozinho).
 - [ ] Rodar o `schema.sql` de novo (tabelas `pattern_occurrences` e `bot_settings`).
 - [ ] Criar a senha do painel: `npx wrangler secret put ADMIN_TOKEN` (diferente do INGEST_TOKEN).
 - [ ] Antes de ligar "o robô também opera" na memória: conferir a tabela de
