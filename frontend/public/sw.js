@@ -2,7 +2,7 @@
  * a "casca" sem internet. NUNCA guarda dados: chamadas ao Worker (outro
  * domínio) e qualquer /api passam direto para a rede, então nada financeiro
  * fica velho no cache. */
-const CACHE = "tradebinance-shell-v1";
+const CACHE = "tradebinance-shell-v2";
 
 self.addEventListener("install", (event) => {
   event.waitUntil(caches.open(CACHE).then((c) => c.addAll(["/", "/favicon.svg", "/icons/icon-192.png"])).then(() => self.skipWaiting()));
@@ -53,4 +53,42 @@ self.addEventListener("fetch", (event) => {
       )
     );
   }
+});
+
+/* ── Avisos (Web Push) ────────────────────────────────────────────────────
+ * Sinal novo = ícone LARANJA. Alerta do robô em conta real / crítico = ícone
+ * VERMELHO e fica na tela até alguém tocar. Também põe a marca no ícone do app. */
+self.addEventListener("push", (event) => {
+  let d = {};
+  try {
+    d = event.data ? event.data.json() : {};
+  } catch (e) {
+    d = { body: event.data ? event.data.text() : "" };
+  }
+  const signal = d.level === "signal";
+  const options = {
+    body: d.body || "",
+    icon: signal ? "/icons/icon-orange-192.png" : "/icons/icon-red-192.png",
+    badge: "/icons/badge-72.png",
+    requireInteraction: !signal,
+    data: { url: d.url || "/" },
+  };
+  if (d.tag) {
+    options.tag = d.tag;
+    options.renotify = true;
+  }
+  const tasks = [self.registration.showNotification(d.title || "Trade Binance", options)];
+  if (self.navigator && self.navigator.setAppBadge) tasks.push(self.navigator.setAppBadge().catch(() => undefined));
+  event.waitUntil(Promise.all(tasks));
+});
+
+self.addEventListener("notificationclick", (event) => {
+  event.notification.close();
+  const url = (event.notification.data && event.notification.data.url) || "/";
+  event.waitUntil(
+    self.clients.matchAll({ type: "window", includeUncontrolled: true }).then((list) => {
+      for (const c of list) if ("focus" in c) return c.focus();
+      return self.clients.openWindow(url);
+    })
+  );
 });

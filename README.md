@@ -30,6 +30,11 @@ O robô roda na nuvem (Railway): o computador não precisa ficar ligado. No pain
 **Desconectar conta** e **Liberar** (pedem o `ADMIN_TOKEN`), o cartão **Enquanto você esteve fora** e o botão
 **Instalar app** (ícone na área de trabalho e no celular).
 
+## Avisos
+
+Sinal novo de 15 minutos → aviso 🟠 no Telegram, WhatsApp e celular/PC. Robô em conta real com o app fechado → alerta 🔴.
+Configuração em `Ajuda → Avisos: Telegram, WhatsApp e notificação no celular`. Teste: `npm run notify:test` (pasta `connector`).
+
 ## Regras do projeto
 - Nenhum dado simulado em produção. Sem dado real → o painel mostra `Sem dados`.
 - Nenhuma posição sem stop: o robô vigia qualquer estado incerto até ter certeza.

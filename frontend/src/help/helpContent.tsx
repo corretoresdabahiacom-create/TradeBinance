@@ -580,6 +580,118 @@ export const HELP_SECTIONS: Array<HelpSection & { group: (typeof HELP_GROUPS)[nu
           O modo é escolhido pela variável <C>TRADING_MODE</C> no Railway. Para o modo real também é obrigatório{" "}
           <C>LIVE_TRADING_CONFIRM=EU_ENTENDO_QUE_E_DINHEIRO_REAL</C>.
         </p>
+        <strong>Como trocar de modo (vale para os três)</strong>
+        <ol>
+          <li>Railway → seu serviço do connector → aba Variables.</li>
+          <li>Edite as variáveis do modo desejado (listas abaixo) e salve. O Railway reinicia o robô sozinho em 1–2 minutos.</li>
+          <li>
+            Confirme no painel, em “Robô e sinais” (campo Modo), e no log do Railway: <C>Bot iniciado em modo …</C>.
+          </li>
+        </ol>
+        <strong>Papel (simulado) — comece aqui</strong>
+        <ol>
+          <li>
+            Variáveis: <C>BOT_ENABLED=true</C> e <C>TRADING_MODE=paper</C>. Não precisa de chave da Binance.
+          </li>
+          <li>Deixe rodando 1–2 semanas. As operações aparecem em “Robô e sinais” com saldo simulado (<C>PAPER_START_BALANCE</C>).</li>
+          <li>Ative os avisos (seção “Avisos”) para ver os sinais no celular. Nada é enviado à Binance.</li>
+          <li>Só avance se o robô tiver operado, os resultados fizerem sentido e as travas aparecerem funcionando.</li>
+        </ol>
+        <strong>Testnet (dinheiro de teste)</strong>
+        <ol>
+          <li>Na Binance, abra o Demo Trading de Futuros e gere uma API Key e um Secret lá (diferentes das chaves reais).</li>
+          <li>Conta em One-way Mode (Preferências → Modo de Posição).</li>
+          <li>
+            Railway: <C>TRADING_MODE=testnet</C>, <C>BINANCE_API_KEY</C> e <C>BINANCE_API_SECRET</C>. Para operar os sinais da memória, também{" "}
+            <C>PATTERN_TRADING_ALLOWED=true</C> e, no painel, “O robô também opera esses sinais”.
+          </li>
+          <li>Confira na Binance de teste: cada entrada precisa aparecer com o stop e o alvo, e o fechamento registrado no painel.</li>
+          <li>Acompanhe 4–8 semanas e compare com o histórico antes de pensar em dinheiro real.</li>
+        </ol>
+        <strong>Real (dinheiro de verdade)</strong>
+        <ol>
+          <li>Pré-requisito: testnet funcionando sem surpresas e os avisos (Telegram/WhatsApp/celular) já testados.</li>
+          <li>Crie uma sub-conta só para o robô, com pouco dinheiro. Chave só com “Enable Reading” e “Enable Futures”, SEM saque, restrita ao IP do Railway.</li>
+          <li>
+            Railway: <C>TRADING_MODE=live</C>, <C>BINANCE_API_KEY</C>, <C>BINANCE_API_SECRET</C> e{" "}
+            <C>LIVE_TRADING_CONFIRM=EU_ENTENDO_QUE_E_DINHEIRO_REAL</C>.
+          </li>
+          <li>Antes de deixar sozinho, teste os botões Pausar e EMERGÊNCIA no painel e veja “robô confirmou às …”.</li>
+          <li>
+            Se você fechar o aplicativo, depois de {"~"}5 minutos o robô avisa em vermelho (Telegram, WhatsApp e celular) e repete a cada 6 horas,
+            além de avisar cada abertura/fechamento de operação.
+          </li>
+          <li>
+            Para voltar ao papel: acione EMERGÊNCIA, troque <C>TRADING_MODE=paper</C> e confira na Binance se não sobrou posição (posições abertas
+            ficam protegidas pelo stop, mas só são fechadas por você ou por um novo comando).
+          </li>
+        </ol>
+      </>
+    ),
+  },
+  {
+    id: "avisos-robo",
+    group: "Robô",
+    title: "Avisos: Telegram, WhatsApp e notificação no celular",
+    keywords: "aviso notificacao telegram whatsapp celular push sinal laranja vermelho icone conta real app fechado vapid callmebot",
+    body: (
+      <>
+        <p>
+          O robô avisa sozinho, sem você abrir o painel. <strong>🟠 Laranja</strong> = sinal novo no tempo gráfico de 15 minutos (padrão), uma vez por
+          candle, só sinais validados. <strong>🔴 Vermelho</strong> = alerta crítico em qualquer modo e, em <strong>conta real com o aplicativo fechado</strong>,
+          cada abertura/fechamento de operação, mais um aviso quando você sai do app e um lembrete a cada 6 horas.
+        </p>
+        <Note kind="warn">
+          O ícone da tela inicial do celular não muda de cor por si só (nenhum navegador permite). O que fica laranja/vermelho é o ícone da notificação, o
+          da aba do navegador e a marca no ícone do app instalado.
+        </Note>
+        <strong>Telegram (grátis e confiável)</strong>
+        <ol>
+          <li>No Telegram, converse com @BotFather, envie /newbot e guarde o token que ele devolver.</li>
+          <li>Abra a conversa com o seu novo bot e envie “oi”.</li>
+          <li>
+            No navegador, abra <C>https://api.telegram.org/botSEU_TOKEN/getUpdates</C> e copie o número de <C>chat</C> → <C>id</C>.
+          </li>
+          <li>
+            Railway: <C>TELEGRAM_BOT_TOKEN</C> e <C>TELEGRAM_CHAT_ID</C>.
+          </li>
+        </ol>
+        <strong>WhatsApp</strong>
+        <ul>
+          <li>
+            <strong>Simples (CallMeBot, uso pessoal):</strong> siga as instruções do CallMeBot para ativar o seu número e receber a apikey. Railway:{" "}
+            <C>WHATSAPP_PROVIDER=callmebot</C>, <C>WHATSAPP_PHONE=5571999999999</C> (com DDI e DDD) e <C>WHATSAPP_APIKEY</C>. É um serviço de terceiros:
+            o texto do aviso passa por ele.
+          </li>
+          <li>
+            <strong>Oficial (Meta Cloud API):</strong> <C>WHATSAPP_PROVIDER=cloud</C>, <C>WHATSAPP_CLOUD_TOKEN</C>, <C>WHATSAPP_PHONE_NUMBER_ID</C> e{" "}
+            <C>WHATSAPP_TO</C>. Mensagem livre só chega se você falou com o número nas últimas 24 h; fora disso é preciso um modelo aprovado
+            (<C>WHATSAPP_TEMPLATE</C> com uma variável de corpo).
+          </li>
+        </ul>
+        <strong>Notificação no celular e no computador</strong>
+        <ol>
+          <li>
+            No computador, na pasta <C>connector</C>: <C>npx web-push generate-vapid-keys</C>. Guarde as duas chaves.
+          </li>
+          <li>
+            Railway: <C>VAPID_PUBLIC_KEY</C>, <C>VAPID_PRIVATE_KEY</C> e <C>VAPID_SUBJECT=mailto:seu@email.com</C>.
+          </li>
+          <li>
+            Worker (Cloudflare): <C>npx wrangler secret put VAPID_PUBLIC_KEY</C> com a chave pública.
+          </li>
+          <li>Abra o painel pelo app instalado (no iPhone, é obrigatório instalar primeiro), toque em “Ativar avisos” e digite o ADMIN_TOKEN.</li>
+        </ol>
+        <strong>Ajustes (Railway, opcionais)</strong>
+        <Table
+          head={["Variável", "Para que serve"]}
+          rows={[
+            [<C key="a">NOTIFY_INTERVALS</C>, "Tempos gráficos que geram aviso de sinal (padrão 15m; ex.: 15m,1h)."],
+            [<C key="b">NOTIFY_UNVALIDATED</C>, "true também avisa sinais não validados, marcados como NÃO VALIDADO (padrão false)."],
+            [<C key="c">NOTIFY_APP_ABSENT_MINUTES</C>, "Minutos sem o painel aberto para valer como “app fechado” (padrão 5)."],
+          ]}
+        />
+        <p>Nenhum aviso é recomendação de investimento. No máximo 40 avisos por hora: acima disso o robô descarta, para um defeito nunca virar enxurrada de mensagens.</p>
       </>
     ),
   },
@@ -1168,6 +1280,10 @@ LIVE_TRADING_CONFIRM=EU_ENTENDO_QUE_E_DINHEIRO_REAL`}</Cmd>
           [<C key="16">MAX_POSITION_NOTIONAL_USDT</C>, "Teto extra do tamanho da posição (0 = sem teto extra)."],
           [<C key="17">BINANCE_WS_BASE</C>, "Opcional; endereço do stream da Binance (deixe vazio)."],
           [<C key="18">BINANCE_TESTNET_URL</C>, "Opcional; endereço do ambiente de teste (padrão demo-fapi.binance.com)."],
+          [<C key="n1">NOTIFY_*</C>, "Ajustes dos avisos (tempos gráficos, sinais não validados, minutos de ausência)."],
+          [<C key="n2">TELEGRAM_BOT_TOKEN / TELEGRAM_CHAT_ID</C>, "Avisos no Telegram."],
+          [<C key="n3">WHATSAPP_*</C>, "Avisos no WhatsApp (callmebot ou cloud)."],
+          [<C key="n4">VAPID_PUBLIC_KEY / VAPID_PRIVATE_KEY / VAPID_SUBJECT</C>, "Notificação no celular e no computador."],
           [<C key="19">ORPHAN_STOP_PCT</C>, "Distância (%) do stop de emergência em posição sem stop de origem desconhecida (0,5–10; padrão 2)."],
           [<C key="20">BAR_PRICE_BIN</C>, "Opcional; largura das faixas de preço das barras (padrão automático: 1 USDT no BTC)."],
           ["Travas de risco", "Veja “Travas de risco e freio de emergência”."],

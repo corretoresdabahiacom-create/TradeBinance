@@ -118,6 +118,19 @@ números sem formatação brasileira; erro numa seção apagava o painel inteiro
   (rotas, permissões, validador idêntico nas duas cópias), painel (resumo e formatação).
   Verificado também no navegador contra o Worker local com D1.
 
+## Avisos automáticos (2026-10-06)
+
+- **Sinal novo de 15 min → aviso laranja** por Telegram, WhatsApp e notificação no celular/PC (uma vez por
+  candle, só sinais validados; `NOTIFY_INTERVALS`, `NOTIFY_UNVALIDATED`).
+- **Conta real com o app fechado → alerta vermelho**: o painel avisa o Worker que está aberto (1 gravação/min);
+  sem presença por 5 min o robô avisa, repete a cada 6 h e manda cada abertura/fechamento/problema.
+  Críticos avisam em qualquer modo. Teto de 40 avisos/hora; falha de um canal nunca afeta os outros nem o robô.
+- Ícone: notificação laranja/vermelha, aba do navegador e marca no ícone do app. O ícone da tela inicial
+  em si não muda de cor (limitação dos navegadores).
+- Inscrição de aparelho exige `ADMIN_TOKEN`; só o connector (INGEST_TOKEN) lista as chaves das inscrições.
+- Não verificado aqui: envio real para Telegram/WhatsApp/push (a rede do ambiente de desenvolvimento não
+  chega a esses serviços). Os formatos de requisição são testados; use `npm run notify:test` no seu computador.
+
 ## O que NÃO foi possível verificar
 
 - Nada foi executado contra a Binance real (a rede do ambiente de

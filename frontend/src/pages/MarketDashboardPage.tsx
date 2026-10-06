@@ -11,6 +11,9 @@ import { useBotControl } from "../hooks/useBotControl";
 import { EmergencyBar } from "../components/EmergencyBar";
 import { AwaySummary } from "../components/AwaySummary";
 import { InstallButton } from "../components/InstallButton";
+import { AlertsPanel } from "../components/AlertsPanel";
+import { usePresence } from "../hooks/usePresence";
+import { useAlertIcon } from "../hooks/useAlertIcon";
 import { HelpButton, HelpLink, HelpProvider } from "../help/HelpContext";
 import { getReadToken, setReadToken, WORKER_URL_ERROR } from "../lib/api";
 import { fmtTime } from "../lib/format";
@@ -55,6 +58,8 @@ export function MarketDashboardPage({ symbol = "BTCUSDT" }: MarketDashboardPageP
   const { summary, status: analysisStatus, error: analysisError } = useMarketAnalysis(symbol);
   const { events: botEvents, error: botError } = useBotEvents();
   const botControl = useBotControl();
+  usePresence();
+  useAlertIcon(botEvents ?? []);
 
   const confluenceScore = summary?.confluence?.score ?? null;
   const direction = summary?.confluence?.direction ?? null;
@@ -103,6 +108,10 @@ export function MarketDashboardPage({ symbol = "BTCUSDT" }: MarketDashboardPageP
             events={botEvents ?? []}
             save={botControl.save}
           />
+        </SectionBoundary>
+
+        <SectionBoundary name="avisos">
+          <AlertsPanel />
         </SectionBoundary>
 
         <SectionBoundary name="resumo do que aconteceu fora">

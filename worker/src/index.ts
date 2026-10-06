@@ -15,6 +15,7 @@ import {
   type ProfileId,
   type SettingsStore,
 } from "./lib/bot-settings";
+import { D1PushStore, InMemoryPushStore, validateSubscription, type PushStore } from "./lib/push-store";
 import { D1ControlStore, InMemoryControlStore, validateControl, type ControlStore } from "./lib/bot-control";
 import { D1PatternStore, evaluateGroup, InMemoryPatternStore, parseOccurrence, pooledRates, type PatternStore } from "./lib/pattern-repository";
 import { runAnalysisFromBars, DEFAULT_ANALYSIS_CONFIG, type FullAnalysisConfig, type MarketAnalysisSummary } from "./analysis/market-analysis-pipeline";
@@ -52,6 +53,8 @@ export interface Env {
   ALLOWED_SYMBOLS?: string;
   /** "true" permite rodar SEM D1 (memória) fora do localhost — só para testes. */
   ALLOW_MEMORY_STORE?: string;
+  /** Chave PÚBLICA VAPID das notificações no celular/computador (a privada fica só no connector). */
+  VAPID_PUBLIC_KEY?: string;
 }
 
 // IMPORTANTE: o arquivo principal do Worker só pode exportar o handler
@@ -102,6 +105,7 @@ interface Stores {
   patterns: PatternStore;
   settings: SettingsStore;
   control: ControlStore;
+  push: PushStore;
   persistent: boolean;
 }
 
@@ -113,6 +117,7 @@ const memory: Stores = {
   patterns: new InMemoryPatternStore(),
   settings: new InMemorySettingsStore(),
   control: new InMemoryControlStore(),
+  push: new InMemoryPushStore(),
   persistent: false,
 };
 
@@ -136,6 +141,7 @@ function getStores(env: Env, url: URL): Stores | null {
       patterns: new D1PatternStore(db),
       settings: new D1SettingsStore(db),
       control: new D1ControlStore(db),
+      push: new D1PushStore(db),
       persistent: true,
     };
   }
@@ -626,7 +632,9 @@ async function handleSettingsPut(ctx: Ctx): Promise<Response> {
 
 async function handleControlGet(ctx: Ctx): Promise<Response> {
   const { control, updatedAt } = await ctx.stores.control.get();
-  return json({ control, updatedAt, editable: adminEnabled(ctx.env) });
+  // appSeenAt: última vez que o painel esteve aberto — o robô usa para saber se há alguém olhando.
+  const appSeenAt = await ctx.stores.push.presence();
+  return json({ control, updatedAt, editable: adminEnabled(ctx.env), appSeenAt });
 }
 
 async function handleControlPut(ctx: Ctx): Promise<Response> {
@@ -641,6 +649,40 @@ async function handleControlPut(ctx: Ctx): Promise<Response> {
   const now = Date.now();
   await ctx.stores.control.put(v.control, now);
   return json({ control: v.control, updatedAt: now });
+}
+
+async function handlePresence(ctx: Ctx): Promise<Response> {
+  await ctx.stores.push.touchPresence(Date.now());
+  return json({ ok: true });
+}
+
+async function handlePushConfig(ctx: Ctx): Promise<Response> {
+  return json({ publicKey: ctx.env.VAPID_PUBLIC_KEY ?? null, editable: adminEnabled(ctx.env) });
+}
+
+async function handlePushSubscribe(ctx: Ctx, remove: boolean): Promise<Response> {
+  if (!adminEnabled(ctx.env)) return json({ error: "Configure um ADMIN_TOKEN (diferente do INGEST_TOKEN) no Worker para ativar avisos." }, 503);
+  if (!isAdmin(ctx.request, ctx.env)) return json({ error: "Senha de administrador incorreta." }, 401);
+  const parsed = await readJson(ctx.request);
+  if (!parsed.ok) return parsed.resp;
+  const v = validateSubscription((parsed.body as { subscription?: unknown } | null)?.subscription);
+  if (!v.ok) return json({ error: v.error }, 400);
+  if (remove) await ctx.stores.push.removeSubscriptions([v.sub.endpoint]);
+  else await ctx.stores.push.addSubscription(v.sub, Date.now());
+  return json({ ok: true });
+}
+
+async function handlePushList(ctx: Ctx): Promise<Response> {
+  return json({ subscriptions: await ctx.stores.push.listSubscriptions() });
+}
+
+async function handlePushGone(ctx: Ctx): Promise<Response> {
+  const parsed = await readJson(ctx.request);
+  if (!parsed.ok) return parsed.resp;
+  const list = (parsed.body as { endpoints?: unknown } | null)?.endpoints;
+  const endpoints = Array.isArray(list) ? list.filter((e): e is string => typeof e === "string" && e.length <= 1000) : [];
+  await ctx.stores.push.removeSubscriptions(endpoints);
+  return json({ removed: endpoints.length });
 }
 
 // ── Roteamento ────────────────────────────────────────────────────────────
@@ -675,6 +717,12 @@ const ROUTES: Route[] = [
       PUT: { access: "public", handler: (c) => handleControlPut(c) }, // a própria rota exige ADMIN_TOKEN
     },
   },
+  { pattern: /^\/api\/bot\/presence$/, methods: { POST: { access: "read", handler: (c) => handlePresence(c) } } },
+  { pattern: /^\/api\/push\/config$/, methods: { GET: { access: "read", handler: (c) => handlePushConfig(c) } } },
+  { pattern: /^\/api\/push\/subscribe$/, methods: { POST: { access: "public", handler: (c) => handlePushSubscribe(c, false) } } },
+  { pattern: /^\/api\/push\/unsubscribe$/, methods: { POST: { access: "public", handler: (c) => handlePushSubscribe(c, true) } } },
+  { pattern: /^\/api\/ingest\/push-subscriptions$/, methods: { GET: { access: "ingest", handler: (c) => handlePushList(c) } } },
+  { pattern: /^\/api\/ingest\/push-gone$/, methods: { POST: { access: "ingest", handler: (c) => handlePushGone(c) } } },
 ];
 
 async function route(request: Request, env: Env, waitUntil: (p: Promise<unknown>) => void): Promise<Response> {

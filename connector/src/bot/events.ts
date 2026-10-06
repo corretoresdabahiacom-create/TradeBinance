@@ -42,6 +42,8 @@ export class EventReporter {
   private flushing = false;
   private rejectedInARow = 0;
   private static readonly MAX_QUEUE = 500;
+  /** Gancho opcional (avisos no Telegram/WhatsApp/celular). Falha dele nunca afeta o robô. */
+  onEvent: ((e: BotEvent) => void) | null = null;
 
   constructor(
     private readonly mode: TradingMode,
@@ -56,6 +58,11 @@ export class EventReporter {
     log(`[bot:${type}] ${message}`, { symbol, mode: this.mode, ...(data ?? {}) });
     this.queue.push(event);
     this.trim();
+    try {
+      this.onEvent?.(event);
+    } catch {
+      /* aviso nunca derruba o robô */
+    }
     return event;
   }
 

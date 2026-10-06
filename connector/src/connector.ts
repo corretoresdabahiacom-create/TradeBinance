@@ -15,6 +15,8 @@ import type { MarketTrade } from "./types";
 import { loadBotConfig } from "./bot/config";
 import { EventReporter } from "./bot/events";
 import { TradingBot } from "./bot/bot";
+import { Notifier } from "./notify/notifier";
+import { loadNotifyConfig } from "./notify/config";
 
 const SYMBOL = (process.env.SYMBOL ?? "BTCUSDT").toUpperCase();
 const WORKER_URL = process.env.WORKER_URL ?? "http://localhost:8787";
@@ -310,6 +312,18 @@ if (["1", "true", "sim", "yes", "on"].includes((process.env.BOT_ENABLED ?? "").t
     const cfg = loadBotConfig();
     botEvents = new EventReporter(cfg.mode, WORKER_URL, INGEST_TOKEN);
     botEvents.start();
+    try {
+      const notifier = new Notifier(loadNotifyConfig(), cfg.mode, { workerUrl: WORKER_URL, token: INGEST_TOKEN });
+      if (notifier.channels.length > 0) {
+        botEvents.onEvent = (e) => notifier.handle(e);
+        notifier.start();
+        logger.info(`Avisos ligados: ${notifier.channels.join(", ")}`);
+      } else {
+        logger.info("Avisos desligados (nenhum canal configurado).");
+      }
+    } catch (err) {
+      botEvents.emit(cfg.symbols[0], "error", "warning", `Avisos NÃO ligados: ${(err as Error).message}`);
+    }
     bot = new TradingBot(cfg, botEvents, { workerUrl: WORKER_URL, token: INGEST_TOKEN });
     bot.start().catch((err) => {
       botEvents?.emit(cfg.symbols[0], "bot_config_error", "critical", `Bot não iniciou: ${(err as Error).message}`);

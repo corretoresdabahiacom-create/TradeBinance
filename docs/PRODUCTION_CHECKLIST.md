@@ -43,6 +43,8 @@ precisa ser confirmado com suas próprias mãos antes de ir ao ar.
       ao IP, de preferência numa subconta.
 - [ ] Conta em One-way Mode; Railway na região EU West (Amsterdã).
 - [ ] Testar o kill switch (`BOT_KILL_SWITCH=true`) antes de precisar.
+- [ ] Configurar os avisos (Telegram/WhatsApp/celular) e rodar `npm run notify:test` no connector: devem chegar um aviso laranja e um vermelho.
+- [ ] Antes do modo real: fechar o app por 6 minutos em modo testnet/real e conferir o aviso vermelho de ausência.
 - [ ] Testar no painel, em papel: Pausar → Liberar → EMERGÊNCIA → Desconectar → Reconectar, e ver "robô confirmou às …".
 - [ ] Rodar o `schema.sql` de novo (tabela `bot_control`; o Worker também a cria sozinho).
 - [ ] Rodar o `schema.sql` de novo (tabelas `pattern_occurrences` e `bot_settings`).
