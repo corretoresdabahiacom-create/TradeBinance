@@ -1,16 +1,23 @@
 /**
- * Entradas MANUAIS na conta demo (modo Paper). O painel pede (ADMIN_TOKEN), o robô executa na
- * conta demo e devolve o resultado. Ordem antiga nunca é executada: vale por 2 minutos.
+ * Ordens MANUAIS da conta demo (modo Paper): o painel pede (ADMIN_TOKEN), o robô executa e devolve o resultado.
+ *  - action "open": entra comprado/vendido (agora ou num horário agendado; saída opcional num horário).
+ *  - action "close": fecha a posição aberta do símbolo a mercado.
+ * Pedido "agora" vale 2 minutos. Agendado vale 2 minutos a partir do horário marcado. Nada antigo é executado.
  */
 export const MANUAL_ORDER_TTL_MS = 120_000;
+/** O robô recebe a ordem agendada até 30 s antes do horário e espera a hora exata para executar. */
+export const DELIVER_AHEAD_MS = 30_000;
+export const MAX_SCHEDULED = 60;
 export const MANUAL_INTERVALS = ["15m", "1h"] as const;
 export type ManualInterval = (typeof MANUAL_INTERVALS)[number];
+export type ManualAction = "open" | "close";
 
 export interface ManualOrder {
   id: string;
+  action: ManualAction;
   symbol: string;
   direction: "LONG" | "SHORT";
-  /** Valor da posição em USDT (nocional). */
+  /** Valor da posição em USDT (nocional). 0 em "close". */
   valueUsd: number;
   /** Tempo gráfico: define o stop/alvo (ATR) e o tempo máximo da operação. */
   interval: ManualInterval;
@@ -22,21 +29,36 @@ export interface ManualOrder {
   refPrice: number | null;
   /** Tolerância de preço em % (0,01 a 5). */
   maxSlippagePct: number | null;
+  /** Horário agendado para executar (ms). null = agora. */
+  executeAt: number | null;
+  /** Horário para sair (ms). null = só stop/alvo/tempo máximo. */
+  exitAt: number | null;
 }
 
 export interface NewManualOrder {
+  action: ManualAction;
   symbol: string;
   direction: "LONG" | "SHORT";
   valueUsd: number;
   interval: ManualInterval;
   refPrice: number | null;
   maxSlippagePct: number | null;
+  executeAt: number | null;
+  exitAt: number | null;
 }
 
-export function validateNewOrder(input: unknown): { ok: true; order: NewManualOrder } | { ok: false; error: string } {
+export function validateNewOrder(input: unknown, nowMs = Date.now()): { ok: true; order: NewManualOrder } | { ok: false; error: string } {
   if (typeof input !== "object" || input === null || Array.isArray(input)) return { ok: false, error: "Ordem inválida." };
   const o = input as Record<string, unknown>;
+  const action: ManualAction = o.action === "close" ? "close" : "open";
+  if (o.action !== undefined && o.action !== "open" && o.action !== "close") return { ok: false, error: "Ação precisa ser open ou close." };
   if (typeof o.symbol !== "string" || !/^[A-Z0-9]{5,20}$/.test(o.symbol)) return { ok: false, error: "Símbolo inválido." };
+  if (action === "close") {
+    return {
+      ok: true,
+      order: { action, symbol: o.symbol, direction: "LONG", valueUsd: 0, interval: "15m", refPrice: null, maxSlippagePct: null, executeAt: null, exitAt: null },
+    };
+  }
   if (o.direction !== "LONG" && o.direction !== "SHORT") return { ok: false, error: "Direção precisa ser LONG ou SHORT." };
   if (typeof o.valueUsd !== "number" || !Number.isFinite(o.valueUsd) || o.valueUsd < 10 || o.valueUsd > 10_000_000) {
     return { ok: false, error: "Informe o valor da posição em USDT (de 10 a 10.000.000)." };
@@ -46,9 +68,31 @@ export function validateNewOrder(input: unknown): { ok: true; order: NewManualOr
   if (refPrice !== null && (typeof refPrice !== "number" || !Number.isFinite(refPrice) || refPrice <= 0)) return { ok: false, error: "Preço de referência inválido." };
   const tol = o.maxSlippagePct ?? null;
   if (tol !== null && (typeof tol !== "number" || !(tol >= 0.01 && tol <= 5))) return { ok: false, error: "Tolerância de preço precisa ficar entre 0,01% e 5%." };
+  const executeAt = o.executeAt ?? null;
+  if (executeAt !== null) {
+    if (typeof executeAt !== "number" || !Number.isFinite(executeAt)) return { ok: false, error: "Horário de entrada inválido." };
+    if (executeAt < nowMs - 60_000) return { ok: false, error: "Horário de entrada já passou." };
+    if (executeAt > nowMs + 7 * 86_400_000) return { ok: false, error: "Agende no máximo 7 dias à frente." };
+  }
+  const exitAt = o.exitAt ?? null;
+  if (exitAt !== null) {
+    const start = executeAt ?? nowMs;
+    if (typeof exitAt !== "number" || !Number.isFinite(exitAt) || exitAt <= start) return { ok: false, error: "Horário de saída precisa ser depois da entrada." };
+    if (exitAt > start + 86_400_000) return { ok: false, error: "Saída no máximo 24 h depois da entrada." };
+  }
   return {
     ok: true,
-    order: { symbol: o.symbol, direction: o.direction, valueUsd: Math.round(o.valueUsd * 100) / 100, interval: o.interval, refPrice, maxSlippagePct: tol },
+    order: {
+      action,
+      symbol: o.symbol,
+      direction: o.direction,
+      valueUsd: Math.round(o.valueUsd * 100) / 100,
+      interval: o.interval,
+      refPrice: executeAt !== null ? null : refPrice, // agendada: não há "preço do clique"
+      maxSlippagePct: tol,
+      executeAt,
+      exitAt,
+    },
   };
 }
 
@@ -63,14 +107,17 @@ export function validateResult(input: unknown): { ok: true; id: string; status: 
 
 export interface ManualOrderStore {
   add(order: NewManualOrder, nowMs: number): Promise<ManualOrder>;
-  /** Pendentes ainda válidas (as vencidas viram "rejected" aqui mesmo). */
+  /** Pendentes que o robô já pode receber (agora ou agendadas para os próximos 30 s). As vencidas viram "rejected". */
   pending(nowMs: number): Promise<ManualOrder[]>;
+  /** Agendadas ainda no futuro (para o painel e para o robô saber quando acordar). */
+  scheduled(nowMs: number): Promise<ManualOrder[]>;
+  countPending(): Promise<number>;
   resolve(id: string, status: "done" | "rejected", message: string, nowMs: number): Promise<boolean>;
   recent(limit: number): Promise<ManualOrder[]>;
 }
 
 const CREATE_SQL =
-  "CREATE TABLE IF NOT EXISTS manual_orders (id TEXT PRIMARY KEY, symbol TEXT NOT NULL, direction TEXT NOT NULL, value_usd REAL NOT NULL, interval TEXT NOT NULL, created_at INTEGER NOT NULL, status TEXT NOT NULL, message TEXT, resolved_at INTEGER)";
+  "CREATE TABLE IF NOT EXISTS manual_orders (id TEXT PRIMARY KEY, symbol TEXT NOT NULL, direction TEXT NOT NULL, value_usd REAL NOT NULL, interval TEXT NOT NULL, created_at INTEGER NOT NULL, status TEXT NOT NULL, message TEXT, resolved_at INTEGER, ref_price REAL, max_slip_pct REAL, action TEXT, execute_at INTEGER, exit_at INTEGER)";
 
 interface Row {
   id: string;
@@ -84,9 +131,13 @@ interface Row {
   resolved_at: number | null;
   ref_price?: number | null;
   max_slip_pct?: number | null;
+  action?: string | null;
+  execute_at?: number | null;
+  exit_at?: number | null;
 }
 const fromRow = (r: Row): ManualOrder => ({
   id: r.id,
+  action: r.action === "close" ? "close" : "open",
   symbol: r.symbol,
   direction: r.direction as ManualOrder["direction"],
   valueUsd: r.value_usd,
@@ -97,9 +148,13 @@ const fromRow = (r: Row): ManualOrder => ({
   resolvedAt: r.resolved_at,
   refPrice: r.ref_price ?? null,
   maxSlippagePct: r.max_slip_pct ?? null,
+  executeAt: r.execute_at ?? null,
+  exitAt: r.exit_at ?? null,
 });
 const newId = () => crypto.randomUUID();
-const EXPIRED = "Expirou: o robô não respondeu em 2 minutos (parado, pausado por rede ou fora do modo Paper). Nada foi executado.";
+const EXPIRED = "Expirou: o robô não executou em até 2 minutos do horário (parado, sem conexão ou fora do modo Paper). Nada foi executado.";
+/** Momento a partir do qual a ordem vale (agendada: o horário; senão a criação). */
+const dueAt = (o: { executeAt: number | null; createdAt: number }) => o.executeAt ?? o.createdAt;
 
 export class D1ManualOrderStore implements ManualOrderStore {
   private ready = false;
@@ -107,32 +162,60 @@ export class D1ManualOrderStore implements ManualOrderStore {
   private async ensure() {
     if (this.ready) return;
     await this.db.prepare(CREATE_SQL).run();
-    // Bancos criados antes da proteção de preço: acrescenta as colunas novas.
+    // Bancos criados antes: acrescenta as colunas novas.
     const cols = await this.db.prepare("SELECT name FROM pragma_table_info('manual_orders')").all<{ name: string }>();
     const have = new Set((cols.results ?? []).map((c) => c.name));
-    if (!have.has("ref_price")) await this.db.prepare("ALTER TABLE manual_orders ADD COLUMN ref_price REAL").run();
-    if (!have.has("max_slip_pct")) await this.db.prepare("ALTER TABLE manual_orders ADD COLUMN max_slip_pct REAL").run();
+    for (const [name, type] of [
+      ["ref_price", "REAL"],
+      ["max_slip_pct", "REAL"],
+      ["action", "TEXT"],
+      ["execute_at", "INTEGER"],
+      ["exit_at", "INTEGER"],
+    ] as const) {
+      if (!have.has(name)) await this.db.prepare(`ALTER TABLE manual_orders ADD COLUMN ${name} ${type}`).run();
+    }
     this.ready = true;
   }
   async add(order: NewManualOrder, nowMs: number) {
     await this.ensure();
     const id = newId();
     await this.db
-      .prepare("INSERT INTO manual_orders (id, symbol, direction, value_usd, interval, created_at, status, ref_price, max_slip_pct) VALUES (?, ?, ?, ?, ?, ?, 'pending', ?, ?)")
-      .bind(id, order.symbol, order.direction, order.valueUsd, order.interval, nowMs, order.refPrice, order.maxSlippagePct)
+      .prepare(
+        "INSERT INTO manual_orders (id, symbol, direction, value_usd, interval, created_at, status, ref_price, max_slip_pct, action, execute_at, exit_at) VALUES (?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?, ?)"
+      )
+      .bind(id, order.symbol, order.direction, order.valueUsd, order.interval, nowMs, order.refPrice, order.maxSlippagePct, order.action, order.executeAt, order.exitAt)
       .run();
-    // Mantém a tabela pequena: nada com mais de 7 dias.
-    await this.db.prepare("DELETE FROM manual_orders WHERE created_at < ?").bind(nowMs - 7 * 86_400_000).run();
+    await this.db.prepare("DELETE FROM manual_orders WHERE created_at < ? AND status != 'pending'").bind(nowMs - 30 * 86_400_000).run();
     return { id, ...order, createdAt: nowMs, status: "pending" as const, message: null, resolvedAt: null };
+  }
+  private async expire(nowMs: number) {
+    await this.db
+      .prepare("UPDATE manual_orders SET status = 'rejected', message = ?, resolved_at = ? WHERE status = 'pending' AND COALESCE(execute_at, created_at) < ?")
+      .bind(EXPIRED, nowMs, nowMs - MANUAL_ORDER_TTL_MS)
+      .run();
   }
   async pending(nowMs: number) {
     await this.ensure();
-    await this.db
-      .prepare("UPDATE manual_orders SET status = 'rejected', message = ?, resolved_at = ? WHERE status = 'pending' AND created_at < ?")
-      .bind(EXPIRED, nowMs, nowMs - MANUAL_ORDER_TTL_MS)
-      .run();
-    const rs = await this.db.prepare("SELECT * FROM manual_orders WHERE status = 'pending' ORDER BY created_at LIMIT 5").all<Row>();
+    await this.expire(nowMs);
+    const rs = await this.db
+      .prepare("SELECT * FROM manual_orders WHERE status = 'pending' AND COALESCE(execute_at, created_at) <= ? ORDER BY COALESCE(execute_at, created_at) LIMIT 10")
+      .bind(nowMs + DELIVER_AHEAD_MS)
+      .all<Row>();
     return (rs.results ?? []).map(fromRow);
+  }
+  async scheduled(nowMs: number) {
+    await this.ensure();
+    await this.expire(nowMs);
+    const rs = await this.db
+      .prepare("SELECT * FROM manual_orders WHERE status = 'pending' AND execute_at IS NOT NULL ORDER BY execute_at LIMIT ?")
+      .bind(MAX_SCHEDULED)
+      .all<Row>();
+    return (rs.results ?? []).map(fromRow);
+  }
+  async countPending() {
+    await this.ensure();
+    const r = await this.db.prepare("SELECT COUNT(*) AS n FROM manual_orders WHERE status = 'pending'").first<{ n: number }>();
+    return r?.n ?? 0;
   }
   async resolve(id: string, status: "done" | "rejected", message: string, nowMs: number) {
     await this.ensure();
@@ -144,27 +227,43 @@ export class D1ManualOrderStore implements ManualOrderStore {
   }
   async recent(limit: number) {
     await this.ensure();
-    const rs = await this.db.prepare("SELECT * FROM manual_orders ORDER BY created_at DESC LIMIT ?").bind(limit).all<Row>();
+    const rs = await this.db.prepare("SELECT * FROM manual_orders WHERE execute_at IS NULL OR status != 'pending' ORDER BY COALESCE(resolved_at, created_at) DESC LIMIT ?").bind(limit).all<Row>();
     return (rs.results ?? []).map(fromRow);
   }
 }
 
 export class InMemoryManualOrderStore implements ManualOrderStore {
   private rows: ManualOrder[] = [];
+  private expire(nowMs: number) {
+    for (const r of this.rows) {
+      if (r.status === "pending" && dueAt(r) < nowMs - MANUAL_ORDER_TTL_MS) {
+        r.status = "rejected";
+        r.message = EXPIRED;
+        r.resolvedAt = nowMs;
+      }
+    }
+  }
   async add(order: NewManualOrder, nowMs: number) {
     const o: ManualOrder = { id: newId(), ...order, createdAt: nowMs, status: "pending", message: null, resolvedAt: null };
     this.rows.push(o);
     return o;
   }
   async pending(nowMs: number) {
-    for (const r of this.rows) {
-      if (r.status === "pending" && r.createdAt < nowMs - MANUAL_ORDER_TTL_MS) {
-        r.status = "rejected";
-        r.message = EXPIRED;
-        r.resolvedAt = nowMs;
-      }
-    }
-    return this.rows.filter((r) => r.status === "pending").slice(0, 5);
+    this.expire(nowMs);
+    return this.rows
+      .filter((r) => r.status === "pending" && dueAt(r) <= nowMs + DELIVER_AHEAD_MS)
+      .sort((a, b) => dueAt(a) - dueAt(b))
+      .slice(0, 10);
+  }
+  async scheduled(nowMs: number) {
+    this.expire(nowMs);
+    return this.rows
+      .filter((r) => r.status === "pending" && r.executeAt !== null)
+      .sort((a, b) => dueAt(a) - dueAt(b))
+      .slice(0, MAX_SCHEDULED);
+  }
+  async countPending() {
+    return this.rows.filter((r) => r.status === "pending").length;
   }
   async resolve(id: string, status: "done" | "rejected", message: string, nowMs: number) {
     const r = this.rows.find((x) => x.id === id && x.status === "pending");
@@ -175,6 +274,9 @@ export class InMemoryManualOrderStore implements ManualOrderStore {
     return true;
   }
   async recent(limit: number) {
-    return [...this.rows].reverse().slice(0, limit);
+    return this.rows
+      .filter((r) => r.executeAt === null || r.status !== "pending")
+      .sort((a, b) => (b.resolvedAt ?? b.createdAt) - (a.resolvedAt ?? a.createdAt))
+      .slice(0, limit);
   }
 }

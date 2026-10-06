@@ -18,7 +18,7 @@ Expand-Archive $Zip -DestinationPath $tmp -Force
 $src = Join-Path $tmp "market-analysis-platform"
 $must = @("frontend\src\components\ManualEntryForm.tsx", "frontend\src\components\CandleChart.tsx", "frontend\src\hooks\useLiveCandles.ts",
   "frontend\src\components\ThemeToggle.tsx", "frontend\src\components\DemoAccountCard.tsx", "worker\src\lib\manual-orders.ts",
-  "worker\src\lib\paper-account.ts", "connector\src\bot\manual-entry.ts", "worker\src\__tests__\binance-proxy.test.ts", "connector\src\bot\latency.ts", "connector\src\backtest\intrabar.ts", "frontend\src\components\RobotOperationPanel.tsx", "frontend\src\components\SignalCatalog.tsx", "frontend\src\components\LatencyPanel.tsx", "connector\src\bot\paper-account.ts")
+  "worker\src\lib\paper-account.ts", "connector\src\bot\manual-entry.ts", "worker\src\__tests__\binance-proxy.test.ts", "connector\src\bot\latency.ts", "connector\src\backtest\intrabar.ts", "frontend\src\components\RobotOperationPanel.tsx", "frontend\src\components\SignalCatalog.tsx", "frontend\src\components\CatalogScheduler.tsx", "frontend\src\lib\time-catalog.ts", "frontend\src\components\LatencyPanel.tsx", "connector\src\bot\paper-account.ts")
 foreach ($m in $must) { if (-not (Test-Path (Join-Path $src $m))) { throw "Zip antigo ou errado: falta $m" } }
 Write-Host "Conteúdo do zip conferido." -ForegroundColor Green
 

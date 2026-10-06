@@ -223,3 +223,15 @@ números sem formatação brasileira; erro numa seção apagava o painel inteiro
 - Comparação de preço: entrada recusada se o preço andou > 0,3R a favor ou > 0,5R contra desde o sinal; saída comparada ao gatilho
   (`exit` em Tempos medidos; `exitSlippagePct` no evento).
 - Catálogo de sinais: `/api/bot/events?from=&to=` (até 500, 45 dias).
+
+## Saída manual, catalogador e agenda (2026-10-06)
+
+- `manual_orders` ganhou `action` (open/close), `execute_at` e `exit_at` (migração automática). Rotas: `POST /api/bot/paper-orders/batch`
+  (lista, tudo ou nada, até 60 pendentes) e `/cancel`. O robô recebe a agendada até 30 s antes, espera o horário exato e sai em `exit_at`
+  (motivo `saida_agendada`); `nextOrderAt` no controle faz o robô consultar o painel ~25 s antes mesmo com o painel fechado. Vence 2 min
+  depois do horário sem executar.
+- Catalogador (`frontend/src/lib/time-catalog.ts`): velas reais da Binance (direto ou ponte do Worker, agora com `startTime` e até 1500),
+  por horário de Brasília: entrar na abertura e sair no fechamento com 0,14% de custos; aprova acerto ≥ mínimo, amostra ≥ mínima e média
+  líquida > 0. Leitura de listas em formatos comuns (M15;BTCUSDT;14:30;CALL etc.).
+- Connector: robô que falha ao iniciar sai de cena e é religado com espera crescente (30 s → 10 min); antes ficava "operando" sem rodar.
+- Atraso Binance → tela agora desconta o relógio da Binance (`/fapi/v1/time`).

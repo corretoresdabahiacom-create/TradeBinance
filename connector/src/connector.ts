@@ -375,10 +375,21 @@ function startBot(mode: TradingMode): void {
   bot = b;
   botMode = cfg.mode;
   b.start().catch((err) => {
-    botEvents?.emit(cfg.symbols[0], "bot_config_error", "critical", `Bot não iniciou: ${(err as Error).message}`);
-    void b.stop();
+    // Robô que não subiu NÃO pode continuar aparecendo como "operando": sai de cena e tenta de novo daqui a pouco.
+    lastStartFailAt = Date.now();
+    startFailures++;
+    const wait = Math.round(startRetryMs() / 1000);
+    botEvents?.emit(cfg.symbols[0], "bot_config_error", "critical", `Bot não iniciou: ${(err as Error).message}. Nova tentativa em ${wait} s.`);
+    if (bot === b) {
+      void stopBot();
+    } else void b.stop();
   });
 }
+
+/** Tentativas de religar depois de falha na partida: 30 s, 60 s, 120 s… até 10 min. */
+let lastStartFailAt = 0;
+let startFailures = 0;
+const startRetryMs = () => Math.min(600_000, 30_000 * 2 ** Math.max(0, startFailures - 1));
 
 /** Para o robô atual. Não cancela stops/alvos já colocados na Binance. */
 async function stopBot(): Promise<void> {
@@ -465,8 +476,10 @@ async function reconcileRuntime(): Promise<void> {
     const want = wantedMode(c);
     if (bot && want === botMode) {
       lastModeProblem = "";
+      if (startFailures > 0 && bot.snapshot().startedAt !== null) startFailures = 0; // subiu: zera a espera
       return;
     }
+    if (!bot && startFailures > 0 && Date.now() - lastStartFailAt < startRetryMs()) return; // esperando para tentar de novo
     // O robô NUNCA troca de modo sozinho com o mercado rodando: só com PARAR TUDO ativo
     // (posições do robô já fechadas, conta largada). Depois, Religar tudo e Liberar são manuais.
     if (bot && !c.stopAll) return;

@@ -211,4 +211,52 @@ describe("entrada manual no robô (Paper)", () => {
     expect(snap.latency.rest.n).toBeGreaterThan(0);
     await bot.stop();
   });
+
+  it("agendada: espera o horário, entra, e sai sozinha no horário de saída; 'fechar' encerra a posição", async () => {
+    vi.stubGlobal("fetch", stubBinance(Date.now()));
+    const results: Array<{ id: string; status: string; message: string }> = [];
+    const t0 = Date.now();
+    const queue: Array<Record<string, unknown>> = [
+      { id: "sched-0001", action: "open", symbol: "BTCUSDT", direction: "LONG", valueUsd: 1000, interval: "15m", createdAt: t0, refPrice: null, maxSlippagePct: 0.15, executeAt: t0 + 400, exitAt: t0 + 900 },
+    ];
+    const paper = paperRoute();
+    const fetchImpl = (async (input: string, init?: RequestInit) => {
+      const url = new URL(input);
+      const demo = await paper(url, init);
+      if (demo) return demo;
+      if (url.pathname === "/api/bot/control") return new Response(JSON.stringify({ control: { halt: "pause", disconnect: false, stopAll: false, mode: null }, updatedAt: 1, orders: queue.filter((q) => !results.some((r) => r.id === q.id)) }));
+      if (url.pathname === "/api/ingest/paper-orders/result") {
+        results.push(JSON.parse(String(init?.body)));
+        return new Response("{}");
+      }
+      return new Response("{}", { status: 404 });
+    }) as unknown as typeof fetch;
+    const events = new Reporter();
+    const bot = new TradingBot(
+      loadBotConfig({ TRADING_MODE: "paper", BOT_SYMBOLS: "BTCUSDT", BOT_INTERVALS: "15m", BOT_STRATEGIES: "range_breakout", REQUIRE_ELIGIBILITY: "false", PAPER_START_BALANCE: "10000", EARLY_BACKTEST_DAYS: "0" }),
+      events,
+      { workerUrl: "https://worker.fake", token: "t", fetchImpl, controlPollMs: 20 }
+    );
+    await bot.start();
+    const wait = async (pred: () => boolean) => {
+      const s0 = Date.now();
+      while (!pred() && Date.now() - s0 < 4000) await new Promise((r) => setTimeout(r, 10));
+    };
+    await wait(() => results.length > 0);
+    const opened = events.captured.find((e) => e.type === "position_opened");
+    expect(results[0]).toMatchObject({ id: "sched-0001", status: "done" });
+    expect(opened!.ts).toBeGreaterThanOrEqual(t0 + 400); // não entrou antes do horário
+    await wait(() => events.captured.some((e) => e.type === "position_closed"));
+    const closed = events.captured.find((e) => e.type === "position_closed")!;
+    expect((closed.data as { exitReason: string }).exitReason).toBe("saida_agendada");
+    // nova entrada agora e fechamento manual
+    queue.push({ id: "now-00000002", action: "open", symbol: "BTCUSDT", direction: "SHORT", valueUsd: 1000, interval: "15m", createdAt: Date.now(), refPrice: null, maxSlippagePct: 0.15, executeAt: null, exitAt: null });
+    await wait(() => results.length > 1);
+    queue.push({ id: "close-0000003", action: "close", symbol: "BTCUSDT", direction: "LONG", valueUsd: 0, interval: "15m", createdAt: Date.now(), refPrice: null, maxSlippagePct: null, executeAt: null, exitAt: null });
+    await wait(() => results.length > 2);
+    expect(results[2]).toMatchObject({ id: "close-0000003", status: "done" });
+    expect(results[2].message).toMatch(/SHORT fechado/);
+    expect(bot.snapshot().openPositions).toBe(0);
+    await bot.stop();
+  });
 });

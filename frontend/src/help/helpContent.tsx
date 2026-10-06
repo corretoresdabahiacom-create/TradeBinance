@@ -822,7 +822,16 @@ export const HELP_SECTIONS: Array<HelpSection & { group: (typeof HELP_GROUPS)[nu
           Os botões ficam logo abaixo do gráfico e funcionam com <strong>1 clique</strong> depois de <strong>🔒 Destravar (30 min)</strong>: a senha
           de administrador é conferida uma vez e fica só na memória da aba. Passados 30 minutos o painel trava sozinho; destrave de novo quando
           quiser (ou “Travar agora”). O valor da posição começa em <strong>0</strong> — informe o valor antes de operar. Quando há pré-sinal ou
-          sinal, o botão correspondente fica destacado (“sinal agora”).
+          sinal, o botão correspondente fica destacado (“sinal agora”). O tempo da operação é o do gráfico (15 min ou 1 h). Com posição aberta
+          aparece a linha da posição com o resultado ao vivo e o botão <strong>■ Fechar posição</strong> (saída manual a mercado).
+        </p>
+        <p>
+          <strong>Robô manual: catalogar e agendar</strong> (abaixo do gráfico): (1) <strong>Catalogar</strong> baixa as velas reais da Binance
+          dos últimos 7–60 dias e mede, para cada horário (Brasília), quantas vezes entrar na abertura e sair no fechamento da vela deu lucro já
+          descontando 0,14% de custos; (2) escolha a data e o período e <strong>Copiar lista</strong> (ou “Colar no agendador”); (3) cole a lista
+          (aceita também formatos como <C>M15;BTCUSDT;14:30;CALL</C> ou <C>14:30 COMPRA</C>), informe o valor e <strong>Agendar</strong>. O robô
+          no Railway entra no horário, mesmo com o painel fechado, e sai no fechamento da vela (ou só por stop/alvo, se desmarcar). A agenda
+          mostra o que falta e permite cancelar. Horário bom no passado não garante o futuro: muitos horários testados ⇒ alguns passam por acaso.
         </p>
         <p>
           <strong>Vela em movimento:</strong> com 5 e 10 min da vela de 15 min (20 e 40 min da de 1 h) o robô monta a vela parcial com as velas

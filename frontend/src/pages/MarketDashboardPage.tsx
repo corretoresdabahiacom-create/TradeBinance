@@ -11,6 +11,7 @@ import { useBotControl } from "../hooks/useBotControl";
 import { EmergencyBar } from "../components/EmergencyBar";
 import { CandleChart } from "../components/CandleChart";
 import { ManualEntryForm } from "../components/ManualEntryForm";
+import { CatalogScheduler } from "../components/CatalogScheduler";
 import { DemoAccountCard } from "../components/DemoAccountCard";
 import { AwaySummary } from "../components/AwaySummary";
 import { AdminLock } from "../components/AdminLock";
@@ -118,12 +119,19 @@ export function MarketDashboardPage({ symbol = "BTCUSDT" }: MarketDashboardPageP
           />
         </SectionBoundary>
 
-        <SectionBoundary name="gráfico de velas">
-          <CandleChart symbol={symbol} events={botEvents} bots={botControl.bots} />
+        <SectionBoundary name="gráfico e operação">
+          <CandleChart
+            symbol={symbol}
+            events={botEvents}
+            bots={botControl.bots}
+            below={(interval) => (
+              <ManualEntryForm symbol={symbol} interval={interval} control={botControl.control} editable={botControl.editable} events={botEvents ?? []} />
+            )}
+          />
         </SectionBoundary>
 
-        <SectionBoundary name="entrada manual">
-          <ManualEntryForm symbol={symbol} control={botControl.control} editable={botControl.editable} events={botEvents ?? []} />
+        <SectionBoundary name="catalogar e agendar">
+          <CatalogScheduler symbol={symbol} control={botControl.control} editable={botControl.editable} />
         </SectionBoundary>
 
         {(botControl.control?.mode ?? "paper") === "paper" && (

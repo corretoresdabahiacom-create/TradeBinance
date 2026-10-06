@@ -51,6 +51,8 @@ export class ControlSource {
   private orders: ManualOrderRequest[] = [];
   /** Última vez que alguém estava com o painel aberto (do Worker). */
   appSeenAt: number | null = null;
+  /** Próxima operação agendada (ms): o robô consulta o painel um pouco antes, mesmo com o painel fechado. */
+  nextOrderAt: number | null = null;
 
   constructor(
     private readonly workerUrl: string,
@@ -79,13 +81,14 @@ export class ControlSource {
         signal: AbortSignal.timeout(10_000),
       });
       if (!resp.ok) return { changed: false, errors: [`HTTP ${resp.status}`] };
-      const body = (await resp.json()) as { control?: unknown; updatedAt?: number | null; orders?: unknown; appSeenAt?: unknown };
+      const body = (await resp.json()) as { control?: unknown; updatedAt?: number | null; orders?: unknown; appSeenAt?: unknown; nextOrderAt?: unknown };
       const v = validateControl(body.control);
       if (!v.ok) {
         logger.warn("Controle do Worker inválido — mantendo o anterior", { errors: v.errors });
         return { changed: false, errors: v.errors };
       }
       this.orders = parseOrders(body.orders);
+      this.nextOrderAt = typeof body.nextOrderAt === "number" && Number.isFinite(body.nextOrderAt) ? body.nextOrderAt : null;
       this.appSeenAt = typeof body.appSeenAt === "number" && Number.isFinite(body.appSeenAt) ? body.appSeenAt : null;
       this.updatedAt = typeof body.updatedAt === "number" ? body.updatedAt : null;
       const cur = this.current;
@@ -110,6 +113,12 @@ export interface ManualOrderRequest {
   refPrice: number | null;
   /** Quanto o preço pode andar contra você desde o clique (%). */
   maxSlippagePct: number | null;
+  /** "open" = entrar; "close" = fechar a posição do símbolo. */
+  action: "open" | "close";
+  /** Horário agendado (ms); null = agora. */
+  executeAt: number | null;
+  /** Horário de saída (ms); null = só stop/alvo/tempo máximo. */
+  exitAt: number | null;
 }
 
 function parseOrders(raw: unknown): ManualOrderRequest[] {
@@ -120,13 +129,16 @@ function parseOrders(raw: unknown): ManualOrderRequest[] {
     const o = r as Record<string, unknown>;
     if (typeof o.id !== "string" || !/^[a-z0-9-]{8,40}$/.test(o.id)) continue;
     if (typeof o.symbol !== "string" || !/^[A-Z0-9]{5,20}$/.test(o.symbol)) continue;
+    const action = o.action === "close" ? "close" : "open";
     if (o.direction !== "LONG" && o.direction !== "SHORT") continue;
-    if (typeof o.valueUsd !== "number" || !(o.valueUsd >= 10) || !Number.isFinite(o.valueUsd)) continue;
+    if (action === "open" && (typeof o.valueUsd !== "number" || !(o.valueUsd >= 10) || !Number.isFinite(o.valueUsd))) continue;
     if (o.interval !== "15m" && o.interval !== "1h") continue;
     if (typeof o.createdAt !== "number") continue;
     const refPrice = typeof o.refPrice === "number" && o.refPrice > 0 && Number.isFinite(o.refPrice) ? o.refPrice : null;
     const maxSlippagePct = typeof o.maxSlippagePct === "number" && o.maxSlippagePct >= 0.01 && o.maxSlippagePct <= 5 ? o.maxSlippagePct : null;
-    out.push({ id: o.id, symbol: o.symbol, direction: o.direction, valueUsd: o.valueUsd, interval: o.interval, createdAt: o.createdAt, refPrice, maxSlippagePct });
+    const executeAt = typeof o.executeAt === "number" && Number.isFinite(o.executeAt) ? o.executeAt : null;
+    const exitAt = typeof o.exitAt === "number" && Number.isFinite(o.exitAt) ? o.exitAt : null;
+    out.push({ id: o.id, symbol: o.symbol, direction: o.direction, valueUsd: Number(o.valueUsd) || 0, interval: o.interval, createdAt: o.createdAt, refPrice, maxSlippagePct, action, executeAt, exitAt });
   }
   return out;
 }

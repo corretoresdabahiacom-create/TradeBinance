@@ -14,7 +14,7 @@ import { SettingsSource, uploadOccurrences } from "../patterns/worker-sync";
 import { DEFAULT_OPERATION, DEFAULT_SETTINGS, insideSchedule, type BotSettings, type OperationSettings } from "../patterns/settings";
 import type { Candle, StrategySignal } from "../signals/types";
 import { logger } from "../logger";
-import { ControlSource, DEFAULT_CONTROL, type ControlState } from "./control";
+import { ControlSource, DEFAULT_CONTROL, type ControlState, type ManualOrderRequest } from "./control";
 import { redactConfig, type BotConfig } from "./config";
 import { EventReporter } from "./events";
 import { WorkerPaperAccountStore } from "./paper-account";
@@ -447,6 +447,10 @@ export class TradingBot {
     if (this.timer) clearTimeout(this.timer);
     if (this.controlTimer) clearTimeout(this.controlTimer);
     if (this.earlyTimer) clearTimeout(this.earlyTimer);
+    for (const t of this.manualTimers) clearTimeout(t);
+    this.manualTimers.clear();
+    for (const t of this.exitTimers.values()) clearTimeout(t);
+    this.exitTimers.clear();
     if (this.tickInFlight) await this.tickInFlight.catch(() => undefined);
   }
 
@@ -479,43 +483,93 @@ export class TradingBot {
   }
 
   private readonly manualSeen = new Set<string>();
+  private readonly manualTimers = new Set<ReturnType<typeof setTimeout>>();
+  private readonly exitTimers = new Map<string, ReturnType<typeof setTimeout>>();
 
-  /** Entradas MANUAIS pedidas no painel (só conta demo). Cada pedido é executado no máximo uma vez e vale 2 minutos. */
+  /**
+   * Ordens MANUAIS do painel (só conta demo): entrar agora, entrar num horário agendado (com saída agendada opcional) ou
+   * fechar a posição. Cada pedido é executado no máximo uma vez; agendado é executado no horário exato.
+   */
   private async handleManualOrders(): Promise<void> {
     const src = this.controlSource;
     if (!src || !this.accountReady) return; // conta ainda ligando: o pedido continua valendo e é visto no próximo ciclo
     const orders = src.pendingOrders().filter((o) => !this.manualSeen.has(o.id));
-    if (orders.length === 0) return;
-    this.controlBusy = true;
-    try {
-      if (this.tickInFlight) await this.tickInFlight.catch(() => undefined);
-      for (const o of orders) {
-        this.manualSeen.add(o.id);
-        if (this.manualSeen.size > 200) this.manualSeen.delete(this.manualSeen.values().next().value as string);
-        let result: { ok: boolean; message: string };
-        try {
-          result = await this.runManualOrder(o);
-        } catch (err) {
-          result = { ok: false, message: `Erro ao executar a entrada manual: ${(err as Error).message}` };
-        }
-        if (!result.ok) this.events.emit(o.symbol, "entry_rejected", "info", `Entrada manual recusada: ${result.message}`, { manual: true });
-        await this.postManualResult(o.id, result);
-      }
-    } finally {
-      this.controlBusy = false;
+    for (const o of orders) {
+      this.manualSeen.add(o.id);
+      if (this.manualSeen.size > 500) this.manualSeen.delete(this.manualSeen.values().next().value as string);
+      const wait = o.executeAt !== null ? o.executeAt - Date.now() : 0;
+      if (wait > 0) {
+        const t = setTimeout(() => {
+          this.manualTimers.delete(t);
+          void this.executeManual(o);
+        }, wait);
+        this.manualTimers.add(t);
+      } else await this.executeManual(o);
     }
   }
 
-  private async runManualOrder(o: {
-    symbol: string;
-    interval: "15m" | "1h";
-    direction: "LONG" | "SHORT";
-    valueUsd: number;
-    createdAt: number;
-    refPrice?: number | null;
-    maxSlippagePct?: number | null;
-  }): Promise<{ ok: boolean; message: string }> {
-    if (Date.now() - o.createdAt > 120_000) return { ok: false, message: "pedido antigo (mais de 2 minutos): nada foi executado." };
+  private async executeManual(o: ManualOrderRequest): Promise<void> {
+    if (this.stopRequested) return;
+    while (this.controlBusy) await new Promise((r) => setTimeout(r, 50));
+    this.controlBusy = true;
+    let result: { ok: boolean; message: string };
+    try {
+      if (this.tickInFlight) await this.tickInFlight.catch(() => undefined);
+      result = o.action === "close" ? await this.runManualClose(o.symbol) : await this.runManualOrder(o);
+    } catch (err) {
+      result = { ok: false, message: `Erro ao executar a ordem manual: ${(err as Error).message}` };
+    } finally {
+      this.controlBusy = false;
+    }
+    if (!result.ok) this.events.emit(o.symbol, "entry_rejected", "info", `Ordem manual recusada: ${result.message}`, { manual: true, scheduled: o.executeAt !== null });
+    await this.postManualResult(o.id, result);
+  }
+
+  /** Saída MANUAL: fecha a mercado a posição aberta do símbolo (do robô ou manual) na conta demo. */
+  private async runManualClose(symbol: string, reason = "manual"): Promise<{ ok: boolean; message: string }> {
+    if (this.cfg.mode !== "paper") return { ok: false, message: "saída manual pelo painel só existe no modo Paper." };
+    const pos = this.positions.get(symbol);
+    if (!pos) return { ok: false, message: `não há posição aberta em ${symbol}.` };
+    const rules = this.rules.get(symbol);
+    if (!rules) return { ok: false, message: `regras de ${symbol} ainda não carregadas.` };
+    const out = await this.executor.closeAtMarket(pos, rules, reason);
+    this.finishClose(pos, out, Date.now());
+    this.clearScheduledExit(symbol);
+    if (!out.closed) return { ok: false, message: "a posição não pôde ser fechada agora; o robô tenta de novo no próximo ciclo." };
+    return { ok: true, message: `${pos.direction} fechado${out.exitPrice ? ` a ${out.exitPrice.toFixed(2)}` : ""} · resultado ${out.resultUsd.toFixed(2)} USDT` };
+  }
+
+  /** Saída agendada: fecha a posição no horário marcado (a vela de entrada terminou, por exemplo). */
+  private scheduleExit(symbol: string, exitAt: number, openedAt: number): void {
+    this.clearScheduledExit(symbol);
+    const t = setTimeout(() => {
+      this.exitTimers.delete(symbol);
+      void (async () => {
+        while (this.controlBusy) await new Promise((r) => setTimeout(r, 50));
+        this.controlBusy = true;
+        try {
+          if (this.tickInFlight) await this.tickInFlight.catch(() => undefined);
+          const pos = this.positions.get(symbol);
+          if (!pos || pos.openedAt !== openedAt) return; // já fechou por stop/alvo
+          const r = await this.runManualClose(symbol, "saida_agendada");
+          if (!r.ok) this.events.emit(symbol, "error", "warning", `Saída agendada não executou: ${r.message}`);
+        } finally {
+          this.controlBusy = false;
+        }
+      })();
+    }, Math.max(0, exitAt - Date.now()));
+    this.exitTimers.set(symbol, t);
+  }
+
+  private clearScheduledExit(symbol: string): void {
+    const t = this.exitTimers.get(symbol);
+    if (t) clearTimeout(t);
+    this.exitTimers.delete(symbol);
+  }
+
+  private async runManualOrder(o: ManualOrderRequest): Promise<{ ok: boolean; message: string }> {
+    const due = o.executeAt ?? o.createdAt;
+    if (Date.now() - due > 120_000) return { ok: false, message: `pedido antigo (mais de 2 minutos ${o.executeAt ? "depois do horário agendado" : ""}): nada foi executado.` };
     if (this.cfg.mode !== "paper") return { ok: false, message: "entrada manual só existe no modo Paper." };
     if (!this.accountReady) return { ok: false, message: "a conta demo ainda não está ligada. Tente de novo em instantes." };
     const blocked = this.control.stopAll || this.control.disconnect || this.control.halt === "emergency";
@@ -567,13 +621,15 @@ export class TradingBot {
       manual: true,
       costs: { ...costs, ref },
     });
-    const tookMs = Date.now() - o.createdAt;
+    if (o.exitAt !== null && o.exitAt > Date.now()) this.scheduleExit(o.symbol, o.exitAt, outcome.position.openedAt);
+    const tookMs = Date.now() - due;
     return {
       ok: true,
       message:
         `${signal.direction} aberto a ${outcome.position.entryPrice.toFixed(2)} · stop ${plan.stopTrigger} · alvo ${plan.targetTrigger}` +
         `${comp.early ? " (antecipado pelos atrasos)" : ""} · tamanho ${plan.quantity} · custos+atrasos estimados ${costs.totalPct.toFixed(3)}% · ` +
-        `pedido→execução ${(tookMs / 1000).toFixed(1)} s`,
+        `${o.executeAt ? "horário→execução" : "pedido→execução"} ${(tookMs / 1000).toFixed(1)} s` +
+        `${o.exitAt ? ` · saída agendada ${new Date(o.exitAt).toLocaleTimeString("pt-BR", { timeZone: "America/Sao_Paulo", hour: "2-digit", minute: "2-digit" })}` : ""}`,
     };
   }
 
@@ -600,7 +656,13 @@ export class TradingBot {
     const fixed = this.worker?.controlPollMs;
     const seen = this.controlSource?.appSeenAt ?? null;
     const fast = seen !== null && Date.now() - seen < APP_SEEN_FRESH_MS;
-    const delay = fixed ?? (fast ? FAST_CONTROL_POLL_MS : CONTROL_POLL_MS);
+    let delay = fixed ?? (fast ? FAST_CONTROL_POLL_MS : CONTROL_POLL_MS);
+    // Operação agendada chegando: busca ~25 s antes do horário (mesmo com o painel fechado).
+    const next = this.controlSource?.nextOrderAt ?? null;
+    if (fixed === undefined && next !== null) {
+      const until = next - 25_000 - Date.now();
+      if (until < delay) delay = Math.max(500, until);
+    }
     this.controlTimer = setTimeout(() => {
       void this.pollControl().finally(() => this.scheduleControlPoll());
     }, delay);
@@ -1391,6 +1453,7 @@ export class TradingBot {
       }
     }
     this.positions.delete(pos.symbol);
+    this.clearScheduledExit(pos.symbol);
     this.risk.blockedSymbols.delete(pos.symbol); // alerta crítico anterior desta posição deixa de valer
     registerClose(this.risk, pos.symbol, outcome.resultUsd, now);
     const estimatedNote = outcome.estimated ? " (ESTIMADO de forma conservadora — a Binance ainda não publicou o valor real)" : "";

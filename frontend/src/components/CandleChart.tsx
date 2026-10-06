@@ -23,7 +23,18 @@ const price = (v: number) => fmtNum(v, v >= 1000 ? 1 : 4, 0);
  * Gráfico de velas REAIS (montadas das barras de 1 minuto) com as entradas e saídas do robô, a posição aberta (entrada,
  * stop e alvo) e — quando existe um sinal recente — a faixa "onde entrar". Nenhuma vela ou marcador é inventado.
  */
-export function CandleChart({ symbol, events, bots = [] }: { symbol: string; events: BotEvent[] | null; bots?: BotStatusRow[] }) {
+export function CandleChart({
+  symbol,
+  events,
+  bots = [],
+  below,
+}: {
+  symbol: string;
+  events: BotEvent[] | null;
+  bots?: BotStatusRow[];
+  /** Conteúdo colado logo abaixo das velas (barra de Comprar/Vender), recebe o tempo gráfico atual. */
+  below?: (interval: "15m" | "1h") => React.ReactNode;
+}) {
   const [interval, setInterval_] = useState<"15m" | "1h">("15m");
   const [hover, setHover] = useState<number | null>(null);
   const { candles: allCandles, error, updatedAt, source, restPath, stats, book } = useLiveCandles(symbol, interval);
@@ -109,6 +120,7 @@ export function CandleChart({ symbol, events, bots = [] }: { symbol: string; eve
           <strong>Binance sem resposta.</strong> Carregando… ({error}). O gráfico mostra só dados reais da Binance, então fica vazio até ela
           responder — nova tentativa automática a cada 10 s.
         </div>
+      {below?.(interval)}
       </section>
     );
   }
@@ -119,6 +131,7 @@ export function CandleChart({ symbol, events, bots = [] }: { symbol: string; eve
         <div className="no-data" style={{ padding: 12, borderRadius: "var(--radius)", fontSize: 12 }}>
           Carregando…
         </div>
+      {below?.(interval)}
       </section>
     );
   }
@@ -238,6 +251,7 @@ export function CandleChart({ symbol, events, bots = [] }: { symbol: string; eve
           </text>
         ))}
       </svg>
+      {below?.(interval)}
       <div style={{ display: "flex", gap: 14, flexWrap: "wrap", fontSize: 11, color: "var(--text-muted)" }}>
         <span><b style={{ color: "var(--bullish)" }}>▲</b> entrada comprada</span>
         <span><b style={{ color: "var(--bearish)" }}>▼</b> entrada vendida</span>
@@ -245,7 +259,7 @@ export function CandleChart({ symbol, events, bots = [] }: { symbol: string; eve
         <span>vela esmaecida = ainda em formação</span>
       </div>
       <div style={{ fontSize: 12 }}>
-        {z ? (
+        {z?.kind === "position" ? null : z ? (
           <>
             <strong style={{ color: zoneColor }}>{z.label}</strong>
             {z.kind === "signal" ? " — sinal recente do robô: " : " — "}entrada ≈ {price(z.entry)}, stop {price(z.stop)}, alvo {price(z.target)}.

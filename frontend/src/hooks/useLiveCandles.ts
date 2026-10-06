@@ -66,6 +66,8 @@ export function useLiveCandles(symbol: string, interval: "15m" | "1h") {
     let dirty = false;
     /** Atraso medido NA CHEGADA da última mensagem (chegada aqui − hora do evento na Binance). */
     let lastDelay: number | null = null;
+    /** Relógio da Binance − relógio local (ms). */
+    let clockOffset = 0;
     let count = 0;
     let bookNow: BookTop | null = null;
     const ctrl = new AbortController();
@@ -185,7 +187,7 @@ export function useLiveCandles(symbol: string, interval: "15m" | "1h") {
         if (!e) return;
         armWatchdog();
         count++;
-        if (e.eventTime) lastDelay = Date.now() - e.eventTime;
+        if (e.eventTime) lastDelay = Date.now() + clockOffset - e.eventTime;
         if (e.kind === "book") bookNow = e.book;
         else list = e.kind === "kline" ? applyLiveCandle(list, e.candle, limit) : applyTrade(list, e.trade, intervalMs, limit);
         schedule();
@@ -209,6 +211,16 @@ export function useLiveCandles(symbol: string, interval: "15m" | "1h") {
       if (document.visibilityState === "visible") reconnectNow();
     };
     document.addEventListener("visibilitychange", onVisible);
+
+    // Relógio da Binance: o "atraso" mostrado desconta a diferença entre o relógio deste aparelho e o da Binance.
+    const t0 = Date.now();
+    fetch(`${BINANCE_REST}/fapi/v1/time`, { signal: ctrl.signal, cache: "no-store" })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((b: { serverTime?: number } | null) => {
+        const t1 = Date.now();
+        if (b && typeof b.serverTime === "number") clockOffset = b.serverTime - Math.round((t0 + t1) / 2);
+      })
+      .catch(() => undefined);
 
     // ── partida: histórico oficial + WebSocket em paralelo ──
     connect();

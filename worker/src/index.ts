@@ -17,7 +17,7 @@ import {
 } from "./lib/bot-settings";
 import { D1PushStore, InMemoryPushStore, validateSubscription, type PushStore } from "./lib/push-store";
 import { D1ControlStore, InMemoryControlStore, validateControl, type ControlStore } from "./lib/bot-control";
-import { D1ManualOrderStore, InMemoryManualOrderStore, validateNewOrder, validateResult, type ManualOrderStore } from "./lib/manual-orders";
+import { D1ManualOrderStore, InMemoryManualOrderStore, MAX_SCHEDULED, validateNewOrder, validateResult, type ManualOrderStore } from "./lib/manual-orders";
 import { D1PaperAccountStore, InMemoryPaperAccountStore, freshPaperAccount, validatePaperAccount, type PaperAccountStore } from "./lib/paper-account";
 import { D1BotStatusStore, InMemoryBotStatusStore, validateStatus, type BotStatusStore } from "./lib/bot-status";
 import { D1PatternStore, evaluateGroup, InMemoryPatternStore, parseOccurrence, pooledRates, type PatternStore } from "./lib/pattern-repository";
@@ -654,31 +654,93 @@ async function handleControlGet(ctx: Ctx): Promise<Response> {
   // bots: quem está trabalhando agora (cada connector avisa a cada ~30 s). A leitura nunca derruba o controle.
   const bots = await ctx.stores.status.list(Date.now()).catch(() => []);
   // orders: entradas manuais da conta demo esperando o robô (só quando o Paper pode recebê-las).
-  const orders = control.stopAll || control.disconnect || (control.mode ?? "paper") !== "paper" ? [] : await ctx.stores.orders.pending(Date.now()).catch(() => []);
-  return json({ control, updatedAt, editable: adminEnabled(ctx.env), appSeenAt, bots, orders });
+  const paperOn = !(control.stopAll || control.disconnect || (control.mode ?? "paper") !== "paper");
+  const now = Date.now();
+  const orders = paperOn ? await ctx.stores.orders.pending(now).catch(() => []) : [];
+  // Próxima ordem agendada: o robô acorda na hora certa para buscá-la (mesmo com o painel fechado).
+  const nextOrderAt = paperOn
+    ? ((await ctx.stores.orders.scheduled(now).catch(() => [])).map((o) => o.executeAt ?? 0).find((t) => t > now + 30_000) ?? null)
+    : null;
+  return json({ control, updatedAt, editable: adminEnabled(ctx.env), appSeenAt, bots, orders, nextOrderAt });
 }
 
-/** O painel pede uma entrada manual na conta demo. Só com o Paper ligado e a conta conectada. */
-async function handleOrderPost(ctx: Ctx): Promise<Response> {
+async function orderGate(ctx: Ctx): Promise<Response | null> {
   if (!adminEnabled(ctx.env)) return json({ error: "Configure um ADMIN_TOKEN (diferente do INGEST_TOKEN) no Worker." }, 503);
   if (!isAdmin(ctx.request, ctx.env)) return json({ error: "Senha de administrador incorreta." }, 401);
+  return null;
+}
+
+async function orderModeProblem(ctx: Ctx, scheduled: boolean): Promise<string | null> {
+  const { control } = await ctx.stores.control.get();
+  if ((control.mode ?? "paper") !== "paper") return "Operação manual só existe no modo Paper (conta demo).";
+  if (control.stopAll && !scheduled) return "Tudo está parado (PARAR TUDO). Use Religar tudo primeiro.";
+  if ((control.disconnect || control.halt === "emergency") && !scheduled) return "Emergência/conta desconectada: nenhuma entrada, nem manual.";
+  return null;
+}
+
+/** O painel pede uma entrada (ou saída) manual na conta demo — agora ou agendada. Só no modo Paper. */
+async function handleOrderPost(ctx: Ctx): Promise<Response> {
+  const denied = await orderGate(ctx);
+  if (denied) return denied;
   const parsed = await readJson(ctx.request);
   if (!parsed.ok) return parsed.resp;
-  const v = validateNewOrder((parsed.body as { order?: unknown } | null)?.order);
-  if (!v.ok) return json({ error: v.error }, 400);
-  const { control } = await ctx.stores.control.get();
-  if ((control.mode ?? "paper") !== "paper") return json({ error: "Entrada manual só existe no modo Paper (conta demo)." }, 409);
-  if (control.stopAll) return json({ error: "Tudo está parado (PARAR TUDO). Use Religar tudo primeiro." }, 409);
-  if (control.disconnect || control.halt === "emergency") return json({ error: "Emergência/conta desconectada: nenhuma entrada, nem manual." }, 409);
   const now = Date.now();
-  if ((await ctx.stores.orders.pending(now)).length >= 3) return json({ error: "Já há ordens esperando o robô. Aguarde o resultado." }, 429);
+  const v = validateNewOrder((parsed.body as { order?: unknown } | null)?.order, now);
+  if (!v.ok) return json({ error: v.error }, 400);
+  const problem = await orderModeProblem(ctx, v.order.executeAt !== null);
+  if (problem) return json({ error: problem }, 409);
+  if (v.order.executeAt === null && (await ctx.stores.orders.pending(now)).filter((o) => o.executeAt === null).length >= 3) {
+    return json({ error: "Já há ordens esperando o robô. Aguarde o resultado." }, 429);
+  }
   const order = await ctx.stores.orders.add(v.order, now);
   return json({ order });
 }
 
+/** Agenda uma LISTA de operações (copiada do catalogador / colada pelo usuário). Tudo ou nada. */
+async function handleOrderBatch(ctx: Ctx): Promise<Response> {
+  const denied = await orderGate(ctx);
+  if (denied) return denied;
+  const parsed = await readJson(ctx.request);
+  if (!parsed.ok) return parsed.resp;
+  const raw = (parsed.body as { orders?: unknown } | null)?.orders;
+  if (!Array.isArray(raw) || raw.length === 0 || raw.length > MAX_SCHEDULED) return json({ error: `Envie de 1 a ${MAX_SCHEDULED} operações.` }, 400);
+  const now = Date.now();
+  const valid = [];
+  for (let i = 0; i < raw.length; i++) {
+    const v = validateNewOrder(raw[i], now);
+    if (!v.ok) return json({ error: `Linha ${i + 1}: ${v.error}` }, 400);
+    if (v.order.action !== "open" || v.order.executeAt === null) return json({ error: `Linha ${i + 1}: toda operação da lista precisa de horário de entrada.` }, 400);
+    valid.push(v.order);
+  }
+  const problem = await orderModeProblem(ctx, true);
+  if (problem) return json({ error: problem }, 409);
+  if ((await ctx.stores.orders.countPending()) + valid.length > MAX_SCHEDULED) {
+    return json({ error: `No máximo ${MAX_SCHEDULED} operações pendentes. Cancele algumas antes.` }, 429);
+  }
+  const created = [];
+  for (const o of valid) created.push(await ctx.stores.orders.add(o, now));
+  return json({ created: created.length, orders: created });
+}
+
+/** Cancela operações ainda não executadas. */
+async function handleOrderCancel(ctx: Ctx): Promise<Response> {
+  const denied = await orderGate(ctx);
+  if (denied) return denied;
+  const parsed = await readJson(ctx.request);
+  if (!parsed.ok) return parsed.resp;
+  const ids = (parsed.body as { ids?: unknown } | null)?.ids;
+  if (!Array.isArray(ids) || ids.length === 0 || ids.length > MAX_SCHEDULED || !ids.every((x) => typeof x === "string" && /^[a-z0-9-]{8,40}$/.test(x))) {
+    return json({ error: "Informe os ids a cancelar." }, 400);
+  }
+  let cancelled = 0;
+  for (const id of ids as string[]) if (await ctx.stores.orders.resolve(id, "rejected", "Cancelada por você.", Date.now())) cancelled++;
+  return json({ cancelled });
+}
+
 async function handleOrdersList(ctx: Ctx): Promise<Response> {
-  await ctx.stores.orders.pending(Date.now()); // vence as antigas
-  return json({ orders: await ctx.stores.orders.recent(10) });
+  const now = Date.now();
+  const [recent, scheduled] = [await ctx.stores.orders.recent(15), await ctx.stores.orders.scheduled(now)];
+  return json({ orders: recent, scheduled });
 }
 
 /** O robô devolve o resultado de uma entrada manual. */
@@ -700,8 +762,10 @@ const BINANCE_KLINE_INTERVALS = new Set(["1m", "5m", "15m", "1h", "4h"]);
 async function handleBinanceKlines(ctx: Ctx, symbol: string): Promise<Response> {
   const interval = ctx.url.searchParams.get("interval") ?? "15m";
   if (!BINANCE_KLINE_INTERVALS.has(interval)) return json({ error: "interval inválido (1m, 5m, 15m, 1h, 4h)." }, 400);
-  const limit = Math.round(numberParam(ctx.url, "limit", 96, 1, 200));
-  const upstream = `https://fapi.binance.com/fapi/v1/klines?symbol=${symbol}&interval=${interval}&limit=${limit}`;
+  const limit = Math.round(numberParam(ctx.url, "limit", 96, 1, 1500));
+  const startParam = ctx.url.searchParams.get("startTime");
+  const startTime = startParam !== null && /^\d{10,14}$/.test(startParam) ? `&startTime=${startParam}` : "";
+  const upstream = `https://fapi.binance.com/fapi/v1/klines?symbol=${symbol}&interval=${interval}&limit=${limit}${startTime}`;
   let resp: Response;
   try {
     resp = await fetch(upstream, { headers: { Accept: "application/json" }, signal: AbortSignal.timeout(8_000) });
@@ -887,6 +951,8 @@ const ROUTES: Route[] = [
   { pattern: /^\/api\/bot\/paper-account$/, methods: { GET: { access: "read", handler: (c) => handlePaperGet(c) } } },
   { pattern: /^\/api\/bot\/paper-account\/reset$/, methods: { POST: { access: "public", handler: (c) => handlePaperReset(c) } } },
   { pattern: /^\/api\/bot\/paper-order$/, methods: { POST: { access: "public", handler: (c) => handleOrderPost(c) } } },
+  { pattern: /^\/api\/bot\/paper-orders\/batch$/, methods: { POST: { access: "public", handler: (c) => handleOrderBatch(c) } } },
+  { pattern: /^\/api\/bot\/paper-orders\/cancel$/, methods: { POST: { access: "public", handler: (c) => handleOrderCancel(c) } } },
   { pattern: /^\/api\/bot\/paper-orders$/, methods: { GET: { access: "read", handler: (c) => handleOrdersList(c) } } },
   { pattern: /^\/api\/ingest\/paper-orders\/result$/, methods: { POST: { access: "ingest", handler: (c) => handleOrderResult(c) } } },
   { pattern: /^\/api\/binance\/([A-Za-z0-9]+)\/klines$/, symbolGroup: 1, methods: { GET: { access: "read", handler: (c, m) => handleBinanceKlines(c, m[1].toUpperCase()) } } },

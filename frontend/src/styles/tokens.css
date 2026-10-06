@@ -562,3 +562,20 @@ button {
   text-transform: uppercase;
   letter-spacing: 0.04em;
 }
+
+/* Barra de operação colada ao gráfico: COMPRAR | valor | VENDER (no celular, valor em cima e botões lado a lado). */
+.trade-bar {
+  display: grid;
+  grid-template-columns: 1fr minmax(110px, 160px) 1fr;
+  gap: 8px;
+  align-items: end;
+}
+@media (max-width: 520px) {
+  .trade-bar {
+    grid-template-columns: 1fr 1fr;
+  }
+  .trade-bar > label {
+    grid-column: 1 / -1;
+    grid-row: 1;
+  }
+}
