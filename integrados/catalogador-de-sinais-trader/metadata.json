@@ -1,0 +1,6 @@
+{
+  "name": "Catalogador de Sinais Trader",
+  "description": "MVP de catalogador e gerador de sinais automatizado com análise técnica e assertividade 90%-100% para IQ Option",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

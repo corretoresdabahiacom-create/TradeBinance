@@ -1,0 +1,6 @@
+{
+  "name": "Binance Spot IA",
+  "description": "Catalogador e Gerenciador de Sinais para Binance Spot com Score de Confluência Técnica, WebSocket em tempo real, Position Sizing e Backtest Real.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

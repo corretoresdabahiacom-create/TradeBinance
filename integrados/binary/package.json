@@ -1,0 +1,18 @@
+{
+  "name": "trade-ai-core",
+  "version": "1.1.0",
+  "description": "Trade AI Core MVP: monitor de sinais (só análise) com dados oficiais da Deriv",
+  "main": "server/index.js",
+  "scripts": {
+    "start": "node server/index.js",
+    "backtest": "node scripts/backtest.js",
+    "backtest2": "node scripts/backtest2.js",
+    "test": "node --test --test-force-exit test/*.test.js"
+  },
+  "dependencies": {
+    "express": "^5.2.1",
+    "lightweight-charts": "^4.2.3",
+    "ws": "^8.22.0"
+  },
+  "private": true
+}
