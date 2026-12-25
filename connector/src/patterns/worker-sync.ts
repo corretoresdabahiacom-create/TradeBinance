@@ -99,13 +99,14 @@ export function toRow(o: PatternOccurrence): OccurrenceRow {
   } as OccurrenceRow;
 }
 
-/** Envia ocorrências encerradas ao Worker em lotes de 100. Lança erro se algum lote falhar. */
+/** Envia ocorrências encerradas ao Worker em lotes de 100 e devolve quantas eram novas no banco. Lança erro se algum lote falhar. */
 export async function uploadOccurrences(
   workerUrl: string,
   token: string,
   occs: PatternOccurrence[],
   fetchImpl: typeof fetch = fetch
-): Promise<void> {
+): Promise<number> {
+  let inserted = 0;
   for (let i = 0; i < occs.length; i += 100) {
     const rows = occs.slice(i, i + 100).map(toRow);
     const resp = await fetchImpl(`${workerUrl}/api/ingest/pattern-occurrences`, {
@@ -114,5 +115,7 @@ export async function uploadOccurrences(
       body: JSON.stringify({ occurrences: rows }),
     });
     if (!resp.ok) throw new Error(`Worker recusou ocorrências: HTTP ${resp.status}`);
+    inserted += ((await resp.json()) as { inserted: number }).inserted;
   }
+  return inserted;
 }

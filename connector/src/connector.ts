@@ -444,7 +444,7 @@ async function postStatus(): Promise<void> {
     });
     if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
   } catch (err) {
-    lastStatusState = ""; // tenta de novo no próximo ciclo
+    lastStatusState = ""; // tenta de novo no próximo envio periódico (30 s)
     logger.warn("Não consegui enviar o status do robô ao Worker", { error: (err as Error).message });
   }
 }
@@ -487,7 +487,7 @@ async function reconcileRuntime(): Promise<void> {
     // Abriu ou fechou operação: idem, para o acompanhamento ao vivo não atrasar.
     const snap = bot?.snapshot();
     const nowState = statusKey(snap?.state ?? (c.stopAll ? "stopped" : "collecting"), snap?.positions);
-    if (nowState !== lastStatusState) void postStatus();
+    if (lastStatusState !== "" && nowState !== lastStatusState) void postStatus();
     if (!BOT_ON) return;
 
     const want = wantedMode(c);

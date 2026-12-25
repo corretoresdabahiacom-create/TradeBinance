@@ -6,6 +6,7 @@ import type { ControlSaveResult } from "../hooks/useBotControl";
 import type { SaveResult } from "../hooks/usePatternData";
 import { HelpLink } from "../help/HelpContext";
 import { useAdminSession } from "../lib/admin-session";
+import { fetchMinEntries } from "../lib/min-entry";
 import { AdminLock } from "./AdminLock";
 
 interface Props {
@@ -52,6 +53,8 @@ export function RobotOperationPanel({ settings, saveSettings, control, saveContr
   const [closeAtEnd, setCloseAtEnd] = useState(op.closeAtEnd);
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
+  const [minNote, setMinNote] = useState<{ ok: boolean; text: string } | null>(null);
+  const [minBusy, setMinBusy] = useState(false);
   const [confirming, setConfirming] = useState<Risky | null>(null);
 
   // Configuração nova vinda do Worker (outra aba/aparelho): atualiza os campos.
@@ -112,6 +115,20 @@ export function RobotOperationPanel({ settings, saveSettings, control, saveContr
   const save = () =>
     run(async (token) => (settings ? saveSettings({ ...settings, operation: next }, token) : { ok: false, error: "A configuração ainda não carregou." }), "Salvo. O robô aplica em até 1 minuto.");
 
+  const applyMinimum = async () => {
+    setMinBusy(true);
+    try {
+      const mins = await fetchMinEntries(bots.find((b) => b.symbols.length > 0)?.symbols ?? ["BTCUSDT"]);
+      const top = Math.max(...mins.map((m) => m.value));
+      setValue(String(top));
+      setMinNote({ ok: true, text: `Mínimo agora: ${mins.map((m) => `${m.symbol.replace("USDT", "")} ${n(m.value)}`).join(" · ")}. Coloquei ${n(top)}, que serve para todas. Falta salvar.` });
+    } catch (err) {
+      setMinNote({ ok: false, text: `Não consegui ler os mínimos da Binance (${(err as Error).message}).` });
+    } finally {
+      setMinBusy(false);
+    }
+  };
+
   return (
     <section aria-label="Robô" className="panel">
       <div style={{ display: "flex", justifyContent: "space-between", gap: 8, alignItems: "center" }}>
@@ -143,7 +160,7 @@ export function RobotOperationPanel({ settings, saveSettings, control, saveContr
           ⚠ Emergência
         </button>
         <button type="button" className="btn" style={danger} disabled={!usable || !control || control.stopAll} onClick={() => setConfirming("off")}>
-          ⏻ Desligar
+          ■ Desligar
         </button>
       </div>
       {confirming && (
@@ -172,9 +189,17 @@ export function RobotOperationPanel({ settings, saveSettings, control, saveContr
         Valor de cada entrada (USDT)
         <input className="field-input" inputMode="decimal" value={value} onChange={(e) => setValue(e.target.value)} aria-invalid={!valueOk} style={{ width: 96, textAlign: "right" }} />
       </label>
+      <button type="button" className="btn" disabled={minBusy} onClick={() => void applyMinimum()}>
+        {minBusy ? "Consultando a Binance…" : "Usar o valor mínimo"}
+      </button>
+      {minNote && (
+        <span role={minNote.ok ? "status" : "alert"} style={{ ...muted, color: minNote.ok ? "var(--text-muted)" : "var(--bearish)" }}>
+          {minNote.text}
+        </span>
+      )}
       {valueOk && amount > 0 && amount < 100 && (
         <div role="status" className="field-error">
-          Valor baixo: a Binance recusa entradas abaixo do mínimo do par (cerca de 100 USDT no BTC e 20 no ETH). Use 150 ou mais.
+          Valor baixo: a Binance recusa entradas abaixo do mínimo do par (cerca de 100 USDT no BTC e 20 no ETH). Clique em “Usar o valor mínimo”.
         </div>
       )}
       <div role="group" aria-label="Modelo do robô" className="profile-toggle">

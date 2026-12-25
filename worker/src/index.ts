@@ -84,7 +84,7 @@ export interface Env {
 // IMPORTANTE: o arquivo principal do Worker só pode exportar o handler
 // (export default). Qualquer outro export (constante, função) faz o
 // runtime da Cloudflare recusar o Worker ao iniciar.
-const WORKER_VERSION = "2026.12.25c";
+const WORKER_VERSION = "2026.12.25e";
 
 const RATE_LIMIT_WINDOW_MS = 60_000;
 const RATE_LIMIT_MAX_REQUESTS = 120;
@@ -1151,7 +1151,11 @@ async function route(
       }
       return resp;
     } catch (err) {
-      logger.error("Worker", `Falha em ${request.method} ${url.pathname}`, { error: err instanceof Error ? err.message : String(err) });
+      const error = err instanceof Error ? err.message : String(err);
+      logger.error("Worker", `Falha em ${request.method} ${url.pathname}`, { error });
+      if (/daily row (read|write) limit/i.test(error)) {
+        return json({ error: "Limite diário grátis do banco (Cloudflare D1) atingido: nada foi salvo. Volta às 21:00 de Brasília. Para parar o robô agora, desligue o serviço no Railway." }, 503);
+      }
       return json({ error: "Falha interna. Tente de novo em instantes." }, 500);
     }
   }

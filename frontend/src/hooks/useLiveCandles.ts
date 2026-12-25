@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { apiRequest } from "../lib/api";
-import { applyLiveCandle, applyTrade, BINANCE_REST, klinesToCandles, parseStreamMessage } from "../lib/binance-live";
+import { applyLiveCandle, applyTrade, BINANCE_REST, bookStreamUrl, klinesToCandles, marketStreamUrls, parseStreamMessage } from "../lib/binance-live";
 import { INTERVAL_MS, type ChartCandle } from "../lib/chart-overlays";
 import type { BookTop } from "../lib/binance-live";
 import { setLivePrice } from "../lib/live-price";
@@ -25,7 +25,6 @@ const WORKER_GAP_MS = 5_000;
 const SILENCE_MS = 5_000;
 const RETRY_ERROR_MS = 10_000;
 const WS_BACKOFF = [0, 500, 1_000, 2_000, 5_000];
-const WS_HOST = "wss://fstream.binance.com";
 
 const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 
@@ -50,12 +49,15 @@ export function useLiveCandles(symbol: string, interval: "5m" | "15m" | "1h") {
   const pathRef = useRef<RestPath>("direct");
 
   useEffect(() => {
-    const s = symbol.toLowerCase();
-    const urls = [`${WS_HOST}/stream?streams=${s}@kline_${interval}/${s}@aggTrade/${s}@bookTicker`, `${WS_HOST}/ws/${s}@kline_${interval}`];
+    const urls = marketStreamUrls(symbol, interval);
     let stopped = false;
     let list: ChartCandle[] = [];
     let ws: WebSocket | null = null;
+    /** Só vira true com vela ou negócio recebido: conexão aberta e muda não conta como "ao vivo". */
+    let live = false;
     let wsTry = 0;
+    let bookWs: WebSocket | null = null;
+    let bookTimer: ReturnType<typeof setTimeout> | undefined;
     let wsTimer: ReturnType<typeof setTimeout> | undefined;
     let watchdog: ReturnType<typeof setTimeout> | undefined;
     let pollStarter: ReturnType<typeof setTimeout> | undefined;
@@ -64,6 +66,7 @@ export function useLiveCandles(symbol: string, interval: "5m" | "15m" | "1h") {
     let backoffUntil = 0;
     let raf = 0;
     let dirty = false;
+    let bookDirty = false;
     /** Atraso medido NA CHEGADA da última mensagem (chegada aqui − hora do evento na Binance). */
     let lastDelay: number | null = null;
     /** Relógio da Binance − relógio local (ms). */
@@ -78,16 +81,21 @@ export function useLiveCandles(symbol: string, interval: "5m" | "15m" | "1h") {
     // ── desenho: no máximo uma vez por quadro, com tudo o que chegou desde o anterior ──
     const flush = () => {
       raf = 0;
-      if (!dirty || stopped) return;
+      if (stopped) return;
+      if (bookDirty) {
+        bookDirty = false;
+        setBook(bookNow);
+      }
+      if (!dirty) return; // só o livro mudou: não renova a hora do último preço
       dirty = false;
       setCandles(list);
       setUpdatedAt(Date.now());
-      if (bookNow) setBook(bookNow);
       const last = list[list.length - 1];
       if (last) setLivePrice(symbol, last.c);
     };
-    const schedule = () => {
-      dirty = true;
+    const schedule = (what: "candles" | "book" = "candles") => {
+      if (what === "book") bookDirty = true;
+      else dirty = true;
       if (!raf) raf = requestAnimationFrame(flush);
     };
     const statsTimer = setInterval(() => {
@@ -175,30 +183,47 @@ export function useLiveCandles(symbol: string, interval: "5m" | "15m" | "1h") {
         return;
       }
       ws = sock;
-      sock.onopen = () => {
-        wsTry = 0;
-        polling = false; // tempo real de volta: para o REST
-        setSource("ws");
-        setError(null);
-        armWatchdog();
-      };
+      sock.onopen = armWatchdog;
       sock.onmessage = (ev) => {
         const e = parseStreamMessage(String(ev.data));
-        if (!e) return;
+        if (!e || e.kind === "book") return;
+        if (!live) {
+          live = true;
+          wsTry = 0;
+          polling = false; // tempo real de volta: para o REST
+          setSource("ws");
+          setError(null);
+        }
         armWatchdog();
         count++;
         if (e.eventTime) lastDelay = Date.now() + clockOffset - e.eventTime;
-        if (e.kind === "book") bookNow = e.book;
-        else list = e.kind === "kline" ? applyLiveCandle(list, e.candle, limit) : applyTrade(list, e.trade, intervalMs, limit);
+        list = e.kind === "kline" ? applyLiveCandle(list, e.candle, limit) : applyTrade(list, e.trade, intervalMs, limit);
         schedule();
       };
       sock.onclose = () => {
         if (stopped || ws !== sock) return;
         ws = null;
+        live = false;
         setSource((cur) => (cur === "ws" ? (list.length ? "poll" : "loading") : cur));
         fail();
       };
       sock.onerror = () => sock.close();
+    };
+    const connectBook = () => {
+      if (stopped) return;
+      const sock = new WebSocket(bookStreamUrl(symbol));
+      bookWs = sock;
+      sock.onmessage = (ev) => {
+        const e = parseStreamMessage(String(ev.data));
+        if (e?.kind !== "book") return;
+        bookNow = e.book;
+        schedule("book");
+      };
+      sock.onclose = () => {
+        if (stopped) return;
+        setBook(null); // sem livro, some da tela em vez de ficar parado
+        bookTimer = setTimeout(connectBook, 5_000);
+      };
     };
     const reconnectNow = () => {
       if (stopped || (ws && ws.readyState === WebSocket.OPEN)) return;
@@ -224,6 +249,7 @@ export function useLiveCandles(symbol: string, interval: "5m" | "15m" | "1h") {
 
     // ── partida: histórico oficial + WebSocket em paralelo ──
     connect();
+    connectBook();
     rest(limit)
       .then(({ rows }) => {
         if (stopped) return;
@@ -231,7 +257,7 @@ export function useLiveCandles(symbol: string, interval: "5m" | "15m" | "1h") {
         schedule();
         // Se o WebSocket não abrir logo, o REST contínuo assume até ele voltar.
         pollStarter = setTimeout(() => {
-          if (!ws || ws.readyState !== WebSocket.OPEN) void pollLoop();
+          if (!live) void pollLoop();
         }, 1_500);
       })
       .catch((err: Error) => {
@@ -242,6 +268,7 @@ export function useLiveCandles(symbol: string, interval: "5m" | "15m" | "1h") {
           ws.onclose = null;
           ws.close();
         }
+        bookWs?.close();
         list = [];
         setCandles(null);
         setError(err.message);
@@ -254,7 +281,7 @@ export function useLiveCandles(symbol: string, interval: "5m" | "15m" | "1h") {
       polling = false;
       ctrl.abort();
       clearInterval(statsTimer);
-      for (const t of [wsTimer, watchdog, pollStarter, retryTimer]) if (t) clearTimeout(t);
+      for (const t of [wsTimer, watchdog, pollStarter, retryTimer, bookTimer]) if (t) clearTimeout(t);
       if (raf) cancelAnimationFrame(raf);
       window.removeEventListener("online", reconnectNow);
       document.removeEventListener("visibilitychange", onVisible);
@@ -262,6 +289,7 @@ export function useLiveCandles(symbol: string, interval: "5m" | "15m" | "1h") {
         ws.onclose = null;
         ws.close();
       }
+      bookWs?.close();
     };
   }, [symbol, interval, limit, intervalMs, retry]);
 

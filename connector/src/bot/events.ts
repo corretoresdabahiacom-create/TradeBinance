@@ -47,6 +47,7 @@ export class EventReporter {
   private timer: ReturnType<typeof setInterval> | null = null;
   private flushing = false;
   private rejectedInARow = 0;
+  private retryAt = 0;
   private static readonly MAX_QUEUE = 500;
   /** Gancho opcional (avisos no Telegram/WhatsApp/celular). Falha dele nunca afeta o robô. */
   onEvent: ((e: BotEvent) => void) | null = null;
@@ -116,6 +117,7 @@ export class EventReporter {
     } catch (err) {
       this.queue = [...batch, ...this.queue];
       this.trim();
+      this.retryAt = Date.now() + 30_000; // Worker fora ou sem cota: insistir a cada 5 s só gasta a cota de pedidos
       logger.warn("Falha ao enviar eventos do bot ao Worker — ficam na fila", {
         error: err instanceof Error ? err.message : String(err),
       });
@@ -126,7 +128,9 @@ export class EventReporter {
 
   start(intervalMs = 5000): void {
     if (this.timer) return;
-    this.timer = setInterval(() => void this.flush(), intervalMs);
+    this.timer = setInterval(() => {
+      if (Date.now() >= this.retryAt) void this.flush();
+    }, intervalMs);
   }
 
   stop(): void {

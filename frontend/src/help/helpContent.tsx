@@ -1553,6 +1553,7 @@ LIVE_TRADING_CONFIRM=EU_ENTENDO_QUE_E_DINHEIRO_REAL`}</Cmd>
         rows={[
           ["Erro 451", "IP dos EUA/Brasil bloqueado pela Binance", "Rodar o connector no Railway, região Europa."],
           ["“Banco D1 não configurado” (503)", "database_id não preenchido ou deploy antigo", "Seguir “Banco de dados” e rodar npx wrangler deploy de novo."],
+          ["“Limite diário grátis do banco atingido”", "Mais de 100 mil gravações no dia no plano grátis da Cloudflare", "Esperar as 21:00 (Brasília) ou assinar o Workers Paid. Antes de usar dinheiro real, assine: sem gravar, o botão PARAR TUDO pode não chegar ao robô."],
           ["410 no log do connector", "Connector antigo enviando para a rota antiga", "Atualizar o connector (git push) — ele envia barras de 1 minuto."],
           ["Painel pede senha de leitura", "READ_TOKEN definido no Worker", "Digitar a senha no campo que aparece no topo."],
           ["Tudo “Sem dados”", "Connector desligado ou WORKER_URL errada", "Ver logs do Railway e a variável WORKER_URL."],

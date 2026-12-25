@@ -7,7 +7,12 @@ import type { ChartCandle } from "./chart-overlays";
  * Nada aqui envia ordem nem usa chave de API.
  */
 export const BINANCE_REST = "https://fapi.binance.com";
-export const BINANCE_WS = "wss://fstream.binance.com/ws";
+/** Desde 23/04/2026 a Binance separa as rotas: velas e negócios só saem por /market, livro de ofertas por /public. A URL antiga conecta e fica muda. */
+export const marketStreamUrls = (symbol: string, interval: string): string[] => {
+  const s = symbol.toLowerCase();
+  return [`wss://fstream.binance.com/market/stream?streams=${s}@kline_${interval}/${s}@aggTrade`, `wss://fstream.binance.com/market/ws/${s}@kline_${interval}`];
+};
+export const bookStreamUrl = (symbol: string): string => `wss://fstream.binance.com/public/ws/${symbol.toLowerCase()}@bookTicker`;
 
 /** Linha do REST de klines: [openTime, open, high, low, close, volume, closeTime, ...]. */
 export function klinesToCandles(rows: unknown, nowMs: number): ChartCandle[] {

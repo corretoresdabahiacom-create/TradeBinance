@@ -103,6 +103,11 @@ const SETTINGS_POLL_MS = 60_000;
 const CONTROL_POLL_MS = 10_000;
 const PATTERN_REPORT_MS = 60 * 60_000;
 const OCCURRENCE_UPLOAD_MS = 30_000;
+/**
+ * Ocorrências NOVAS por dia (UTC). Cada uma grava 3 linhas no D1 e o plano grátis dá 100 mil/dia para tudo (status, conta demo, parada).
+ * shortcut: a conta zera se o robô reiniciar, guardar no Worker se passar a reiniciar várias vezes por dia formando memória nova.
+ */
+const MAX_NEW_OCCURRENCES_PER_DAY = 10_000;
 /** Combo da memória de padrões na lista de elegibilidade. */
 export const PATTERN_STRATEGY_ID = "pattern_memory";
 
@@ -185,6 +190,8 @@ export class TradingBot {
   private settingsErrorAt = 0;
   private stopRequested = false;
   private uploadAt = 0;
+  private uploadDay = 0;
+  private uploadedToday = 0;
   private uploading = false;
   private patternsReady = false;
   private risk!: RiskState;
@@ -333,11 +340,14 @@ export class TradingBot {
   private async uploadPatternOccurrences(): Promise<void> {
     if (!this.worker || this.uploading || Date.now() - this.uploadAt < OCCURRENCE_UPLOAD_MS) return;
     this.uploadAt = Date.now();
+    const day = Math.floor(this.uploadAt / 86_400_000);
+    if (day !== this.uploadDay) [this.uploadDay, this.uploadedToday] = [day, 0];
+    if (this.uploadedToday >= MAX_NEW_OCCURRENCES_PER_DAY) return; // o resto segue amanhã; o robô usa a memória local, completa
     const batch = this.patterns.drainDone(500);
     if (batch.length === 0) return;
     this.uploading = true;
     try {
-      await uploadOccurrences(this.worker.workerUrl, this.worker.token, batch, this.worker.fetchImpl);
+      this.uploadedToday += await uploadOccurrences(this.worker.workerUrl, this.worker.token, batch, this.worker.fetchImpl);
     } catch {
       this.patterns.requeue(batch); // tenta de novo no próximo ciclo; o banco ignora repetidas
     } finally {
