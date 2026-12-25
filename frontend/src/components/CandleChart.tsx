@@ -64,7 +64,8 @@ export function CandleChart({
     return () => ro.disconnect();
   }, [allCandles !== null && allCandles.length > 0]);
   const W = boxW;
-  const H = boxW < 600 ? 320 : 380;
+  // No computador a altura acompanha a janela, para Comprar e Vender ficarem à vista sem rolar.
+  const H = boxW < 600 ? 320 : Math.min(460, Math.max(220, window.innerHeight - 400));
   const maxBars = Math.max(30, Math.floor((W - PAD.l - PAD.r) / 7));
   const candles = useMemo(() => (allCandles ? allCandles.slice(-maxBars) : null), [allCandles, maxBars]);
   const spreadPct = book ? ((book.ask - book.bid) / ((book.ask + book.bid) / 2)) * 100 : null;

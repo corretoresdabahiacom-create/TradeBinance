@@ -157,11 +157,11 @@ export const HELP_SECTIONS: Array<HelpSection & { group: (typeof HELP_GROUPS)[nu
   {
     id: "barra-superior",
     group: "Telas e botões",
-    title: "Barra superior (Nível 1)",
+    title: "Resumo do mercado (aba Mercado)",
     keywords: "topo preco status conexao bolinha cor confluence",
     body: (
       <>
-        <p>A faixa no topo resume o mercado agora.</p>
+        <p>A primeira faixa da aba Mercado resume o ativo agora.</p>
         <Defs
           items={[
             [
@@ -196,7 +196,7 @@ export const HELP_SECTIONS: Array<HelpSection & { group: (typeof HELP_GROUPS)[nu
   {
     id: "cartoes",
     group: "Telas e botões",
-    title: "Cartões de contexto (Nível 2)",
+    title: "Cartões de contexto (aba Mercado)",
     keywords: "poc vah val delta volume imbalance estrutura cartao",
     body: (
       <>
@@ -250,20 +250,24 @@ export const HELP_SECTIONS: Array<HelpSection & { group: (typeof HELP_GROUPS)[nu
   {
     id: "secoes",
     group: "Telas e botões",
-    title: "Seções recolhíveis (Nível 3)",
-    keywords: "acordeao abrir fechar mais menos",
+    title: "Como a tela está organizada",
+    keywords: "abas tela layout acordeao abrir fechar mais menos onde fica",
     body: (
       <>
         <p>
-          Abaixo dos cartões ficam as seções detalhadas. Clique no título (ou no <Btn>+</Btn>) para abrir e no <Btn>−</Btn> para fechar. O{" "}
-          <Btn>?</Btn> de cada título abre a ajuda daquela seção. Fechar uma seção não apaga o que você digitou nela. Se uma parte do painel falhar,
-          só ela mostra o erro (com o botão <Btn>Tentar de novo</Btn>) — o resto continua funcionando.
+          No computador tudo cabe numa tela. À esquerda, o <strong>robô</strong>: ligar, pausar, emergência, desligar, valor, modelo e horário. À direita, as{" "}
+          <strong>operações ao vivo</strong>, com Abortar, e a conta demo. No meio, as abas: <strong>Operar</strong> (gráfico, Comprar e Vender),{" "}
+          <strong>Sinais com IA</strong>, <strong>Mercado</strong>, <strong>Histórico</strong>, <strong>Agendar</strong> e <strong>Ajustes</strong> (modo
+          Paper, Testnet ou Real, avisos e editor). No celular, a ordem é robô, operações e abas.
+        </p>
+        <p>
+          Dentro das abas, clique no título (ou no <Btn>+</Btn>) para abrir uma seção. Fechar ou trocar de aba não apaga o que você digitou.
+          <strong>Nomes novos:</strong> Desligar é o antigo PARAR TUDO, Religar é o antigo Religar tudo e Ligar é o antigo Liberar.
         </p>
         <Defs
           items={[
             ["Padrões de vela e sinais de entrada", "Sinais da memória de padrões (aberta por padrão)."],
             ["Editar robô", "Onde você ajusta perfis, acerto mínimo, indicadores e estratégias."],
-            ["Modelo, valor das entradas e horário", "Conservador, moderado ou agressivo; valor de cada entrada; hora de ligar e desligar."],
             ["Sinais e histórico do robô", "Modo atual, estratégias aprovadas, sinais, operações e motivos de não-entrada."],
             ["Volume Profile", "Tabela dos níveis de preço com mais volume."],
             ["Order Flow (minuto a minuto)", "Últimos minutos fechados com delta e delta acumulado."],
@@ -693,15 +697,15 @@ export const HELP_SECTIONS: Array<HelpSection & { group: (typeof HELP_GROUPS)[nu
         <strong>Notificação no celular e no computador</strong>
         <ol>
           <li>
-            No computador, na pasta <C>connector</C>: <C>npx web-push generate-vapid-keys</C>. Guarde as duas chaves.
+            No PowerShell, na pasta <C>connector</C>: <C>npx.cmd web-push generate-vapid-keys</C>. São duas chaves; nenhuma é a sua senha.
           </li>
           <li>
-            Railway: <C>VAPID_PUBLIC_KEY</C>, <C>VAPID_PRIVATE_KEY</C> e <C>VAPID_SUBJECT=mailto:seu@email.com</C>.
+            Railway: <C>VAPID_PUBLIC_KEY</C>, <C>VAPID_PRIVATE_KEY</C> e <C>VAPID_SUBJECT=https://painel-sinais-ba.pages.dev</C>.
           </li>
           <li>
-            Worker (Cloudflare): <C>npx wrangler secret put VAPID_PUBLIC_KEY</C> com a chave pública.
+            Na pasta <C>worker</C>: <C>npx.cmd wrangler secret put VAPID_PUBLIC_KEY</C>, com a chave pública.
           </li>
-          <li>Abra o painel pelo app instalado (no iPhone, é obrigatório instalar primeiro), toque em “Ativar avisos” e digite o ADMIN_TOKEN.</li>
+          <li>Abra o painel pelo app instalado (no iPhone, é obrigatório instalar primeiro), destrave e toque em “Ativar avisos”, na aba Ajustes.</li>
         </ol>
         <strong>Ajustes (Railway, opcionais)</strong>
         <Table

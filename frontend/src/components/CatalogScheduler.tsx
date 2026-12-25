@@ -135,7 +135,7 @@ export function CatalogScheduler({ symbol, control, editable }: { symbol: string
   const canSchedule = editable && paper && parsed.ops.length > 0 && amount >= 10 && !!admin.token && !busy;
 
   return (
-    <details className="card" style={{ padding: 12 }} aria-label="Catalogar e agendar">
+    <details open className="card" style={{ padding: 12 }} aria-label="Catalogar e agendar">
       <summary style={{ cursor: "pointer", fontSize: 13 }}>
         <strong>Robô manual: catalogar e agendar</strong>
         <span style={{ color: "var(--text-muted)" }}>

@@ -45,7 +45,8 @@ export interface PaperAccount {
   positions: PaperPositionRow[];
 }
 
-const num = (v: unknown, min = -1e12, max = 1e12): v is number => typeof v === "number" && Number.isFinite(v) && v >= min && v <= max;
+/** O teto precisa caber datas em ms (hoje ~1,8e12): com 1e12 a conta demo nunca era gravada. */
+const num = (v: unknown, min = -1e12, max = 1e15): v is number => typeof v === "number" && Number.isFinite(v) && v >= min && v <= max;
 const numStr = (v: unknown): v is string => typeof v === "string" && /^-?\d+(\.\d+)?$/.test(v) && v.length <= 24;
 
 function validatePosition(p: unknown): PaperPositionRow | null {

@@ -122,29 +122,25 @@ export function AutoEntryPanel({
 
   const pv = preview ? data(preview) : null;
   return (
-    <section
+    <details
       aria-label="Programador de entrada"
       style={{
         border: `1px solid ${active ? "var(--accent)" : "var(--border)"}`,
         borderRadius: "var(--radius)",
         padding: "8px 10px",
-        display: "flex",
-        flexDirection: "column",
-        gap: 6,
         fontSize: 12,
       }}
     >
-      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
-        <strong style={{ fontSize: 13, display: "inline-flex", gap: 6, alignItems: "center" }}>
-          ⏱ Programador de entrada (pela seta) <HelpLink section="programador-entrada" label="Programador de entrada" />
-        </strong>
+      <summary style={{ cursor: "pointer" }}>
+        <strong style={{ fontSize: 13 }}>Programador de entrada (pela seta)</strong>{" "}
         <span
           className="badge"
           style={{ color: active ? "var(--bullish)" : "var(--text-muted)", border: "1px solid currentColor", borderRadius: 999, padding: "1px 8px" }}
         >
           {active ? `● ATIVO · ${active.interval} · ${active.valueUsd.toFixed(2)} USDT` : "desativado"}
         </span>
-      </div>
+      </summary>
+      <div style={{ display: "flex", flexDirection: "column", gap: 6, marginTop: 8 }}>
 
       <div style={{ display: "flex", alignItems: "baseline", gap: 10, flexWrap: "wrap" }}>
         <span
@@ -251,6 +247,8 @@ export function AutoEntryPanel({
         instante (a decisão sai dezenas de milissegundos antes do fechamento). Só entra se houver seta e ela for autorizada; o preço da
         decisão é comparado com o da execução (tolerância). Stop e alvo sempre colocados. Conta demo — nada garante lucro.
       </div>
-    </section>
+      <HelpLink section="programador-entrada" label="Programador de entrada" />
+      </div>
+    </details>
   );
 }

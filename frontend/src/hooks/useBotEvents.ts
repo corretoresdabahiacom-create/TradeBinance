@@ -90,7 +90,9 @@ export function deriveBotState(events: BotEvent[]) {
   // Alerta crítico das últimas 24 h que ainda vale: "o robô não iniciou" deixa de valer quando ele iniciou depois.
   const lastStart = started?.ts ?? 0;
   const criticals = events.filter(
-    (e) => e.severity === "critical" && Date.now() - e.ts < 24 * 3_600_000 && !(e.type === "bot_config_error" && lastStart > e.ts)
+    (e) => e.severity === "critical" &&
+      e.type !== "control_applied" && // foi você quem apertou o botão: não é problema
+      Date.now() - e.ts < 24 * 3_600_000 && !(e.type === "bot_config_error" && lastStart > e.ts)
   );
   return {
     mode: (started?.mode ?? events[0]?.mode ?? null) as BotMode | null,

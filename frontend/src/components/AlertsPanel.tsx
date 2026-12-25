@@ -12,10 +12,7 @@ import { HelpLink } from "../help/HelpContext";
 export function AlertsPanel() {
   const support = pushSupport();
   const [on, setOn] = useState<boolean | null>(null);
-  const [open, setOpen] = useState(false);
-  const [typedToken, setToken] = useState(""); // só na memória desta aba
   const admin = useAdminSession();
-  const token = admin.token ?? typedToken;
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<{ kind: "ok" | "error"; text: string } | null>(null);
 
@@ -29,10 +26,8 @@ export function AlertsPanel() {
     setBusy(true);
     setMsg(null);
     try {
-      await (enable ? enablePush(token.trim()) : disablePush(token.trim()));
+      await (enable ? enablePush(admin.token ?? "") : disablePush(admin.token ?? ""));
       setMsg({ kind: "ok", text: enable ? "Avisos ligados neste aparelho." : "Avisos desligados neste aparelho." });
-      setToken("");
-      setOpen(false);
       await refresh();
     } catch (err) {
       setMsg({ kind: "error", text: errorText(err) });
@@ -50,33 +45,12 @@ export function AlertsPanel() {
         </span>
         <HelpLink section="avisos-robo" label="avisos" />
         {support.ok ? (
-          <button type="button" className="btn" onClick={() => setOpen((o) => !o)} disabled={busy}>
-            {on ? "Desligar avisos" : "Ativar avisos"}
+          <button type="button" className="btn" onClick={() => void run(!on)} disabled={busy || !admin.token} title={admin.token ? undefined : "Destrave no quadro do robô"}>
+            {busy ? "Aguarde…" : on ? "Desligar avisos" : "Ativar avisos"}
           </button>
         ) : null}
       </div>
       {!support.ok && <span style={{ color: "var(--text-muted)" }}>{support.reason}</span>}
-      {open && (
-        <form
-          onSubmit={(e) => {
-            e.preventDefault();
-            void run(!on);
-          }}
-          style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "flex-end" }}
-        >
-          {admin.token ? (
-            <span style={{ fontSize: 12, color: "var(--bullish)" }}>🔓 Destravado — não precisa de senha</span>
-          ) : (
-            <label style={{ display: "flex", flexDirection: "column", gap: 4 }}>
-            Senha de administrador (ADMIN_TOKEN)
-            <input className="field-input" type="password" autoComplete="current-password" value={typedToken} onChange={(e) => setToken(e.target.value)} style={{ width: 240 }} />
-          </label>
-          )}
-          <button type="submit" className="btn btn-primary" disabled={busy || !token.trim()}>
-            {busy ? "Aguarde…" : on ? "Desligar" : "Ligar"}
-          </button>
-        </form>
-      )}
       {msg && (
         <span role={msg.kind === "error" ? "alert" : "status"} style={{ color: msg.kind === "error" ? "var(--bearish)" : "var(--bullish)" }}>
           {msg.text}

@@ -17,6 +17,8 @@ describe("conta demo (Paper)", () => {
   it("valida o formato: nada de lixo no banco", () => {
     const a = freshPaperAccount(1000, 5, null);
     expect(validatePaperAccount(a).ok).toBe(true);
+    const now = Date.now(); // datas de verdade, não 1 e 5
+    expect(validatePaperAccount({ ...freshPaperAccount(1000, now, now), positions: [{ ...position, openedAt: now, signalCloseTime: now, fundingCursor: now }] }).ok).toBe(true);
     expect(validatePaperAccount({ ...a, positions: [position] }).ok).toBe(true);
     expect(validatePaperAccount({ ...a, startBalance: 0 }).ok).toBe(false);
     expect(validatePaperAccount({ ...a, cash: "mil" }).ok).toBe(false);

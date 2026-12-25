@@ -71,7 +71,7 @@ export function LivePositions({ bots, editable }: { bots: BotStatusRow[]; editab
         </button>
       </span>
     ) : (
-      <button type="button" className="btn" style={danger} disabled={!editable || !admin.token || waiting} title={admin.token ? undefined : "Clique em Destravar, no topo"} onClick={() => setConfirming(target)}>
+      <button type="button" className="btn" style={danger} disabled={!editable || !admin.token || waiting} title={admin.token ? undefined : "Destrave no quadro do robô"} onClick={() => setConfirming(target)}>
         {text}
       </button>
     );
@@ -106,7 +106,7 @@ export function LivePositions({ bots, editable }: { bots: BotStatusRow[]; editab
       {positions.map((p, i) => (
         <PositionRow key={`${p.symbol}-${p.openedAt}`} p={p} net={nets[i]} action={abortButton(p.symbol, "Abortar")} />
       ))}
-      {!admin.token && positions.length > 0 && <div style={muted}>Para abortar, clique em Destravar, no topo.</div>}
+      {!admin.token && positions.length > 0 && <div style={muted}>Para abortar, destrave no quadro do robô.</div>}
       {error && <div role="alert" style={{ color: "var(--bearish)" }}>{error}</div>}
       {sent && (
         <div role="status" style={{ color: result?.status === "rejected" ? "var(--bearish)" : "var(--text-muted)" }}>

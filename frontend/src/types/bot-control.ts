@@ -28,11 +28,11 @@ export const MODE_HINT: Record<TradingMode, string> = {
 export type ControlLabel = { text: string; tone: "ok" | "warn" | "danger" };
 
 export function describeControl(c: ControlState): ControlLabel {
-  if (c.stopAll) return { text: "TUDO PARADO — sem leitura de mercado, sem conta", tone: "danger" };
+  if (c.stopAll) return { text: "DESLIGADO — sem leitura de mercado, sem conta", tone: "danger" };
   if (c.disconnect) return { text: "Conta Binance desconectada", tone: "danger" };
   if (c.halt === "emergency") return { text: "EMERGÊNCIA — operações bloqueadas", tone: "danger" };
-  if (c.halt === "pause") return { text: "Robô pausado — não opera até você usar Liberar", tone: "warn" };
-  return { text: "Robô liberado", tone: "ok" };
+  if (c.halt === "pause") return { text: "Robô pausado — não opera até você usar Ligar", tone: "warn" };
+  return { text: "Robô ligado", tone: "ok" };
 }
 
 /** Status que cada connector envia ao Worker (um por símbolo coletado). */

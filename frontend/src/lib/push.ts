@@ -37,7 +37,7 @@ export async function currentSubscription(): Promise<PushSubscription | null> {
 /** Pede permissão, inscreve este aparelho e grava no Worker (exige a senha de administrador). */
 export async function enablePush(adminToken: string): Promise<void> {
   const cfg = await apiRequest<{ publicKey: string | null }>("/api/push/config");
-  if (!cfg.publicKey) throw new Error("O Worker ainda não tem a VAPID_PUBLIC_KEY (veja Ajuda → Avisos).");
+  if (!cfg.publicKey) throw new Error("Falta criar as chaves dos avisos (não é a sua senha). Passo a passo em Ajuda → Avisos.");
   const perm = await Notification.requestPermission();
   if (perm !== "granted") throw new Error("Permissão negada. Libere as notificações deste site nas configurações do navegador.");
   const reg = await navigator.serviceWorker.ready;

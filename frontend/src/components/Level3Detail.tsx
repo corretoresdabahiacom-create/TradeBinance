@@ -48,9 +48,42 @@ interface Level3DetailProps {
   botError: string | null;
   symbol?: string;
   bot: ReturnType<typeof useBotSettings>;
+  /** Aba do painel: o que aparece. */
+  view: "historico" | "mercado" | "ajustes";
 }
 
-export function Level3Detail({ summary, botEvents, botError, symbol = "BTCUSDT", bot }: Level3DetailProps) {
+export function Level3Detail({ summary, botEvents, botError, symbol = "BTCUSDT", bot, view }: Level3DetailProps) {
+  if (view === "ajustes") {
+    return (
+      <AccordionSection title="Editar robô (perfis, acerto mínimo, indicadores)" helpId="editor">
+        <BotSettingsEditor
+          settings={bot.settings}
+          editable={bot.editable}
+          updatedAt={bot.updatedAt}
+          loadError={bot.error}
+          symbol={symbol}
+          save={bot.save}
+          onRetry={bot.reload}
+        />
+      </AccordionSection>
+    );
+  }
+  if (view === "historico") {
+    return (
+      <>
+      <AccordionSection title="Sinais e histórico do robô" helpId="robo-sinais" defaultOpen>
+        <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
+          <SignalCatalog />
+          <EarlyReportPanel events={botEvents} />
+          <BotPanel events={botEvents} error={botError} />
+        </div>
+      </AccordionSection>
+      <AccordionSection title="Padrões de vela e sinais de entrada" helpId="padroes">
+        <PatternPanel settings={bot.settings} symbol={symbol} />
+      </AccordionSection>
+      </>
+    );
+  }
   return (
     <section aria-label="Detalhamento" style={{ display: "flex", flexDirection: "column", gap: 8 }}>
       {summary && (summary.warnings ?? []).length > 0 && (
@@ -63,30 +96,6 @@ export function Level3Detail({ summary, botEvents, botError, symbol = "BTCUSDT",
           ))}
         </div>
       )}
-
-      <AccordionSection title="Padrões de vela e sinais de entrada" helpId="padroes">
-        <PatternPanel settings={bot.settings} symbol={symbol} />
-      </AccordionSection>
-
-      <AccordionSection title="Editar robô (perfis, acerto mínimo, indicadores)" helpId="editor">
-        <BotSettingsEditor
-          settings={bot.settings}
-          editable={bot.editable}
-          updatedAt={bot.updatedAt}
-          loadError={bot.error}
-          symbol={symbol}
-          save={bot.save}
-          onRetry={bot.reload}
-        />
-      </AccordionSection>
-
-      <AccordionSection title="Sinais e histórico do robô" helpId="robo-sinais">
-        <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
-          <SignalCatalog />
-          <EarlyReportPanel events={botEvents} />
-          <BotPanel events={botEvents} error={botError} />
-        </div>
-      </AccordionSection>
 
       <AccordionSection title="Volume Profile" helpId="volume-profile">
         {summary?.volumeProfile && (summary.volumeProfile.levels ?? []).length > 0 ? (

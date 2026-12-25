@@ -77,7 +77,7 @@ const bot = (over: Partial<BotStatusRow> = {}): BotStatusRow => ({
 
 describe("PARAR TUDO, modo e robô trabalhando", () => {
   it("descreve PARAR TUDO acima de tudo e aceita o formato antigo do Worker", () => {
-    expect(describeControl({ ...DEFAULT_CONTROL, halt: "emergency", disconnect: true, stopAll: true })).toMatchObject({ tone: "danger", text: expect.stringMatching(/TUDO PARADO/) });
+    expect(describeControl({ ...DEFAULT_CONTROL, halt: "emergency", disconnect: true, stopAll: true })).toMatchObject({ tone: "danger", text: expect.stringMatching(/DESLIGADO/) });
     expect(normalizeControl({ halt: "pause", disconnect: false })).toEqual({ halt: "pause", disconnect: false, stopAll: false, mode: null });
     expect(MODE_NAME).toEqual({ paper: "Paper", testnet: "Testnet", live: "Real" });
   });

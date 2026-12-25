@@ -32,12 +32,6 @@ foreach ($junk in @("market-analysis-platform", "market-analysis-platform.zip"))
 foreach ($m in $must) { if (-not (Test-Path $m)) { throw "Cópia falhou: falta $m no projeto" } }
 Write-Host "Arquivos copiados para $Repo." -ForegroundColor Green
 
-git add -A
-git commit -m "Robo Trader IA: modelos de risco, operacoes ao vivo, abortar, so a banca, horario que fecha tudo"
-git push
-if ($LASTEXITCODE -ne 0) { throw "git push falhou" }
-Write-Host "GitHub atualizado (o Railway publica o robô sozinho)." -ForegroundColor Green
-
 Set-Location "$Repo\worker"
 npm install
 npx wrangler d1 execute trade-binance-db --remote --file=./schema.sql
@@ -50,6 +44,14 @@ $env:VITE_WORKER_URL = "https://trade-binance-worker.corretoresdabahia-com.worke
 npm run build
 npx wrangler pages deploy dist --project-name painel-sinais-ba --branch main
 if ($LASTEXITCODE -ne 0) { throw "deploy do painel falhou" }
+# O robo (Railway) por ultimo: ele ja encontra o Worker novo, e o antigo grava a conta demo antes de sair.
+Set-Location $Repo
+git add -A
+git commit -m "Painel numa tela so, conta demo volta a ser salva"
+git push
+if ($LASTEXITCODE -ne 0) { throw "git push falhou" }
+Write-Host "GitHub atualizado (o Railway publica o robô sozinho)." -ForegroundColor Green
+
 # READ_TOKEN: sem ele qualquer pessoa ve posicoes e saldo e pode gastar a cota diaria do banco.
 # ADMIN_TOKEN: sem ele os botoes do painel (inclusive "Ler o mercado agora") ficam desligados.
 Set-Location "$Repo\worker"

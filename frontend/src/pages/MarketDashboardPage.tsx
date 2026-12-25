@@ -14,24 +14,24 @@ import { ManualEntryForm } from "../components/ManualEntryForm";
 import { CatalogScheduler } from "../components/CatalogScheduler";
 import { DemoAccountCard } from "../components/DemoAccountCard";
 import { AwaySummary } from "../components/AwaySummary";
-import { AdminLock } from "../components/AdminLock";
 import { ThemeToggle } from "../components/ThemeToggle";
 import { InstallButton } from "../components/InstallButton";
 import { LivePositions } from "../components/LivePositions";
 import { RobotOperationPanel } from "../components/RobotOperationPanel";
 import { useBotSettings } from "../hooks/usePatternData";
 import { AiReaderPanel } from "../components/AiReaderPanel";
-import { AccordionSection } from "../components/AccordionSection";
 import { AlertsPanel } from "../components/AlertsPanel";
 import { usePresence } from "../hooks/usePresence";
 import { useAlertIcon } from "../hooks/useAlertIcon";
-import { HelpButton, HelpLink, HelpProvider } from "../help/HelpContext";
+import { HelpButton, HelpProvider } from "../help/HelpContext";
 import { getReadToken, setReadToken, WORKER_URL_ERROR } from "../lib/api";
 import { fmtTime } from "../lib/format";
 
 interface MarketDashboardPageProps {
   symbol?: string;
 }
+
+type Tab = "operar" | "ia" | "mercado" | "historico" | "agendar" | "ajustes";
 
 /** Aparece só quando o Worker exige a senha de leitura (READ_TOKEN). */
 function ReadTokenGate() {
@@ -63,6 +63,8 @@ function ReadTokenGate() {
  * Worker (o connector agrega os negócios reais da Binance em barras de
  * 1 minuto). Se uma consulta falha, o último dado bom continua na tela,
  * marcado como antigo — nunca é substituído por valor inventado.
+ *
+ * No computador tudo cabe numa tela: robô à esquerda e operações à direita, sempre à vista; no meio, as abas.
  */
 export function MarketDashboardPage({ symbol = "BTCUSDT" }: MarketDashboardPageProps) {
   const diag = useGatewayDiagnostics(symbol);
@@ -70,6 +72,7 @@ export function MarketDashboardPage({ symbol = "BTCUSDT" }: MarketDashboardPageP
   const { events: botEvents, error: botError } = useBotEvents();
   const botControl = useBotControl();
   const bot = useBotSettings();
+  const [tab, setTab] = useState<Tab>("operar");
   usePresence();
   useAlertIcon(botEvents ?? []);
 
@@ -85,21 +88,86 @@ export function MarketDashboardPage({ symbol = "BTCUSDT" }: MarketDashboardPageP
         : "NEUTRAL"
     : null;
 
+  const now = Date.now();
+  const freshAi = (botEvents ?? []).filter((e) => e.type === "signal" && e.data?.ai === true && now - e.ts < 15 * 60_000).length;
+  const tabs: Array<{ id: Tab; label: string; body: React.ReactNode }> = [
+    {
+      id: "operar",
+      label: "Operar",
+      body: (
+        <CandleChart
+          symbol={symbol}
+          events={botEvents}
+          bots={botControl.bots}
+          below={(interval) => <ManualEntryForm symbol={symbol} interval={interval} control={botControl.control} editable={botControl.editable} events={botEvents ?? []} />}
+        />
+      ),
+    },
+    { id: "ia", label: freshAi ? `Sinais com IA (${freshAi})` : "Sinais com IA", body: <AiReaderPanel editable={botControl.editable} robotOnline={botControl.bots.length > 0} /> },
+    {
+      id: "mercado",
+      label: "Mercado",
+      body: (
+        <>
+          <Level1Summary
+            symbol={symbol}
+            diagnostics={diag.diagnostics}
+            diagnosticsUpdatedAt={diag.updatedAt}
+            diagnosticsError={diag.error}
+            confluenceScore={confluenceScore}
+            direction={direction}
+            analysisStale={analysisStatus === "error"}
+          />
+          {analysisStatus === "error" && summary && (
+            <div className="no-data" style={{ padding: "8px 12px", borderRadius: "var(--radius)", fontSize: 12 }}>
+              Não foi possível atualizar a análise agora ({analysisError}). Contexto, Score e cartões abaixo são da última análise recebida (
+              {fmtTime(summary.generatedAt)}). O painel tenta de novo sozinho.
+            </div>
+          )}
+          <Level2Context
+            poc={summary?.volumeProfile?.poc ?? null}
+            vah={summary?.volumeProfile?.vah ?? null}
+            val={summary?.volumeProfile?.val ?? null}
+            delta={summary?.latestCandle?.delta ?? null}
+            volume={summary?.latestCandle?.totalVolume ?? null}
+            imbalance={imbalanceLabel}
+            marketStructure={summary?.marketStructure?.finalDirection ?? null}
+          />
+          <Level3Detail view="mercado" summary={summary} botEvents={botEvents} botError={botError} symbol={symbol} bot={bot} />
+        </>
+      ),
+    },
+    { id: "historico", label: "Histórico", body: <Level3Detail view="historico" summary={summary} botEvents={botEvents} botError={botError} symbol={symbol} bot={bot} /> },
+    { id: "agendar", label: "Agendar", body: <CatalogScheduler symbol={symbol} control={botControl.control} editable={botControl.editable} /> },
+    {
+      id: "ajustes",
+      label: "Ajustes",
+      body: (
+        <>
+          <EmergencyBar
+            control={botControl.control}
+            bots={botControl.bots}
+            updatedAt={botControl.updatedAt}
+            editable={botControl.editable}
+            loadError={botControl.error}
+            events={botEvents ?? []}
+            save={botControl.save}
+          />
+          <AlertsPanel />
+          <Level3Detail view="ajustes" summary={summary} botEvents={botEvents} botError={botError} symbol={symbol} bot={bot} />
+        </>
+      ),
+    },
+  ];
+
   return (
     <HelpProvider>
-      <main style={{ minHeight: "100%", padding: 16, display: "flex", flexDirection: "column", gap: 12, maxWidth: 960, margin: "0 auto" }}>
-        <header style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
-          <div style={{ display: "flex", flexDirection: "column", gap: 2 }}>
-            <h1 className="app-title">
-              Robô Trader <span>IA</span>
-            </h1>
-            <span style={{ fontSize: 12, color: "var(--text-muted)", display: "inline-flex", alignItems: "center", gap: 4 }}>
-              Robô de sinais e operações · dados da Binance USDⓈ-M Futures
-              <HelpLink section="barra-superior" label="barra superior e cartões" />
-            </span>
-          </div>
-          <div style={{ display: "flex", gap: 8, alignItems: "flex-start" }}>
-            <AdminLock />
+      <main className="app">
+        <header className="app-header">
+          <h1 className="app-title">
+            Robô Trader <span>IA</span>
+          </h1>
+          <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
             <ThemeToggle />
             <InstallButton />
             <HelpButton />
@@ -112,109 +180,59 @@ export function MarketDashboardPage({ symbol = "BTCUSDT" }: MarketDashboardPageP
           </div>
         )}
         {needsReadToken && <ReadTokenGate />}
-
-        <SectionBoundary name="controle do robô">
-          <EmergencyBar
-            control={botControl.control}
-            bots={botControl.bots}
-            updatedAt={botControl.updatedAt}
-            editable={botControl.editable}
-            loadError={botControl.error}
-            events={botEvents ?? []}
-            save={botControl.save}
-          />
-        </SectionBoundary>
-
-        <SectionBoundary name="operações ao vivo">
-          <LivePositions bots={botControl.bots} editable={botControl.editable} />
-        </SectionBoundary>
-
-        <AccordionSection title="Modelo, valor das entradas e horário" helpId="robo-operacao" defaultOpen>
-          <RobotOperationPanel settings={bot.settings} saveSettings={bot.save} control={botControl.control} saveControl={botControl.save} editable={bot.editable && botControl.editable} />
-        </AccordionSection>
-
-        <SectionBoundary name="leitor de mercado com IA">
-          <AiReaderPanel editable={botControl.editable} robotOnline={botControl.bots.length > 0} />
-        </SectionBoundary>
-
-        <SectionBoundary name="avisos">
-          <AlertsPanel />
-        </SectionBoundary>
-
         <SectionBoundary name="alertas do robô">
           <BotCriticalBanner events={botEvents} />
         </SectionBoundary>
 
-        <AccordionSection title={`Gráfico ${symbol} e entrada manual`} helpId="grafico-entrada-manual">
-          <CandleChart
-            symbol={symbol}
-            events={botEvents}
-            bots={botControl.bots}
-            below={(interval) => (
-              <ManualEntryForm symbol={symbol} interval={interval} control={botControl.control} editable={botControl.editable} events={botEvents ?? []} />
-            )}
-          />
-        </AccordionSection>
-
-        <SectionBoundary name="catalogar e agendar">
-          <CatalogScheduler symbol={symbol} control={botControl.control} editable={botControl.editable} />
-        </SectionBoundary>
-
-        {(botControl.control?.mode ?? "paper") === "paper" && (
-          <SectionBoundary name="conta demo">
-            <DemoAccountCard control={botControl.control} editable={botControl.editable} />
-          </SectionBoundary>
-        )}
-
-        <SectionBoundary name="resumo do que aconteceu fora">
-          <AwaySummary events={botEvents ?? []} loaded={botEvents !== null} />
-        </SectionBoundary>
-
-        <SectionBoundary name="resumo">
-          <Level1Summary
-            symbol={symbol}
-            diagnostics={diag.diagnostics}
-            diagnosticsUpdatedAt={diag.updatedAt}
-            diagnosticsError={diag.error}
-            confluenceScore={confluenceScore}
-            direction={direction}
-            analysisStale={analysisStatus === "error"}
-          />
-        </SectionBoundary>
-
-        {analysisStatus === "error" && summary && (
-          <div className="no-data" style={{ padding: "8px 12px", borderRadius: "var(--radius)", fontSize: 12 }}>
-            Não foi possível atualizar a análise agora ({analysisError}). Contexto, Score e cartões abaixo são da última análise
-            recebida ({fmtTime(summary.generatedAt)}). O painel tenta de novo sozinho.
+        <div className="app-grid">
+          <div className="app-col">
+            <SectionBoundary name="controle do robô">
+              <RobotOperationPanel
+                settings={bot.settings}
+                saveSettings={bot.save}
+                control={botControl.control}
+                saveControl={botControl.save}
+                bots={botControl.bots}
+                loadError={botControl.error}
+                editable={bot.editable && botControl.editable}
+              />
+            </SectionBoundary>
           </div>
-        )}
 
-        <SectionBoundary name="contexto">
-          <Level2Context
-            poc={summary?.volumeProfile?.poc ?? null}
-            vah={summary?.volumeProfile?.vah ?? null}
-            val={summary?.volumeProfile?.val ?? null}
-            delta={summary?.latestCandle?.delta ?? null}
-            volume={summary?.latestCandle?.totalVolume ?? null}
-            imbalance={imbalanceLabel}
-            marketStructure={summary?.marketStructure?.finalDirection ?? null}
-          />
-        </SectionBoundary>
+          <div className="app-col app-col--live">
+            <SectionBoundary name="operações ao vivo">
+              <LivePositions bots={botControl.bots} editable={botControl.editable} />
+            </SectionBoundary>
+            {(botControl.control?.mode ?? "paper") === "paper" && (
+              <SectionBoundary name="conta demo">
+                <DemoAccountCard control={botControl.control} editable={botControl.editable} />
+              </SectionBoundary>
+            )}
+            <SectionBoundary name="resumo do que aconteceu fora">
+              <AwaySummary events={botEvents ?? []} loaded={botEvents !== null} />
+            </SectionBoundary>
+          </div>
 
-        <Level3Detail
-          summary={summary}
-          botEvents={botEvents}
-          botError={botError}
-          symbol={symbol}
-          bot={bot}
-        />
-
-        <footer style={{ fontSize: 11, color: "var(--text-muted)", textAlign: "center", padding: "8px 0" }}>
-          Robô Trader IA · dados da Binance Futures (aggTrade) agregados por minuto. Nenhum valor exibido é simulado. Não é recomendação de
-          investimento.
-          {summary && ` · análise de ${fmtTime(summary.generatedAt)}`}
-          {` · versão ${typeof __BUILD_ID__ === "string" ? __BUILD_ID__ : "local"}`}
-        </footer>
+          <div className="app-main">
+            <div role="tablist" aria-label="Telas" className="app-tabs">
+              {tabs.map((t) => (
+                <button key={t.id} type="button" role="tab" id={`tab-${t.id}`} aria-selected={tab === t.id} aria-controls={`tela-${t.id}`} onClick={() => setTab(t.id)}>
+                  {t.label}
+                </button>
+              ))}
+            </div>
+            {/* Escondidas, mas montadas: trocar de aba não apaga o que foi digitado nem derruba o gráfico. */}
+            {tabs.map((t) => (
+              <div key={t.id} role="tabpanel" id={`tela-${t.id}`} aria-labelledby={`tab-${t.id}`} hidden={tab !== t.id} className="app-screen">
+                <SectionBoundary name={t.label}>{t.body}</SectionBoundary>
+              </div>
+            ))}
+            <footer>
+              Dados reais da Binance Futures; nenhum valor é simulado. Não é recomendação de investimento.
+              {` Versão ${typeof __BUILD_ID__ === "string" ? __BUILD_ID__ : "local"}`}
+            </footer>
+          </div>
+        </div>
       </main>
     </HelpProvider>
   );

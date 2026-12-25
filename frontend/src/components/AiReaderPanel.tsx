@@ -95,7 +95,7 @@ export function AiReaderPanel({ editable, robotOnline }: { editable: boolean; ro
   const signals = all.filter((e) => e.type === "signal").slice(0, 5);
   const others = all.filter((e) => e.type === "ai_read").slice(0, 5);
   const lastCandle = candles.data?.[0];
-  const why = !editable ? "Controle desligado no Worker: falta criar o ADMIN_TOKEN." : !admin.token ? "Clique em Destravar, no topo, para usar os botões." : null;
+  const why = !editable ? "Controle desligado no Worker: falta criar o ADMIN_TOKEN." : !admin.token ? "Destrave no quadro do robô para usar os botões." : null;
 
   return (
     <section aria-label="Leitor de mercado com IA" className="card" style={{ border: "1px solid var(--border)", borderRadius: "var(--radius)", padding: 14, display: "flex", flexDirection: "column", gap: 10, fontSize: 13, background: "var(--surface)" }}>
@@ -244,7 +244,7 @@ export function AiReaderPanel({ editable, robotOnline }: { editable: boolean; ro
         </details>
       )}
       <div style={{ ...muted, fontSize: 11 }}>
-        Só avisa, nunca envia ordem. O acerto real aparece em Sinais e histórico do robô → Sinais catalogados → “Medir o que cada sinal teria dado”, nas linhas “IA confirmou” e “IA recusou”.
+        Só avisa, nunca envia ordem. O acerto real aparece na aba Histórico → Sinais catalogados → “Medir o que cada sinal teria dado”, nas linhas “IA confirmou” e “IA recusou”.
       </div>
     </section>
   );
