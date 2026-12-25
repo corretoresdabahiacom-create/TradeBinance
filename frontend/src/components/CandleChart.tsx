@@ -25,11 +25,16 @@ const price = (v: number) => fmtNum(v, v >= 1000 ? 1 : 4, 0);
  */
 export function CandleChart({
   symbol,
+  symbols = [symbol],
+  onSymbol,
   events,
   bots = [],
   below,
 }: {
   symbol: string;
+  /** Moedas para trocar o gráfico (as que o robô opera). */
+  symbols?: string[];
+  onSymbol?: (symbol: string) => void;
   events: BotEvent[] | null;
   bots?: BotStatusRow[];
   /** Conteúdo colado logo abaixo das velas (barra de Comprar/Vender), recebe o tempo gráfico atual. */
@@ -118,6 +123,15 @@ export function CandleChart({
           {source === "poll" && restPath === "worker" ? "Binance · via Worker a cada 5 s" : SOURCE_TEXT[source]}
         </span>
       </strong>
+      {symbols.length > 1 && (
+        <div role="group" aria-label="Moeda do gráfico" style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+          {symbols.map((s) => (
+            <button key={s} type="button" className="chip-toggle" aria-pressed={symbol === s} onClick={() => onSymbol?.(s)}>
+              {s.replace(/USDT$/, "")}
+            </button>
+          ))}
+        </div>
+      )}
       <div role="group" aria-label="Tempo gráfico" style={{ display: "flex", gap: 6 }}>
         {CHART_INTERVALS.map((i) => (
           <button key={i} type="button" className="chip-toggle" aria-pressed={interval === i} onClick={() => setInterval_(i)}>

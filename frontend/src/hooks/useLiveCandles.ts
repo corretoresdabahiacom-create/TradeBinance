@@ -75,6 +75,7 @@ export function useLiveCandles(symbol: string, interval: "5m" | "15m" | "1h") {
     let bookNow: BookTop | null = null;
     const ctrl = new AbortController();
     setCandles(null);
+    setBook(null);
     setSource("loading");
     setError(null);
 

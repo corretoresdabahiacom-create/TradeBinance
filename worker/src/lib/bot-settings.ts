@@ -72,7 +72,12 @@ export interface OperationSettings {
   profile: RiskProfileId;
   /** No fim do horário, fecha as posições que o robô abriu (entradas manuais ficam com o stop). */
   closeAtEnd: boolean;
+  /** Moedas que o robô opera. Vazio = as de BOT_SYMBOLS no Railway. */
+  symbols: string[];
 }
+
+/** Cada moeda a mais multiplica as leituras na Binance e no banco. */
+export const MAX_SYMBOLS = 5;
 
 export type RiskProfileId = "conservador" | "moderado" | "agressivo";
 
@@ -89,6 +94,7 @@ export const DEFAULT_OPERATION: OperationSettings = {
   earlyEntry: false,
   profile: "moderado",
   closeAtEnd: false,
+  symbols: [],
 };
 
 const HHMM = /^([01]\d|2[0-3]):[0-5]\d$/;
@@ -214,6 +220,9 @@ export function validateSettings(input: unknown): SettingsResult {
       if (typeof profile !== "string" || !Object.hasOwn(RISK_PROFILES, profile)) errors.push("Modelo do robô inválido (conservador, moderado ou agressivo).");
       const closeAtEnd = op.closeAtEnd ?? false;
       if (typeof closeAtEnd !== "boolean") errors.push("closeAtEnd precisa ser verdadeiro/falso.");
+      const symbols = op.symbols ?? [];
+      const symbolsOk = Array.isArray(symbols) && symbols.length <= MAX_SYMBOLS && symbols.every((s) => typeof s === "string" && /^[A-Z0-9]{2,16}USDT$/.test(s));
+      if (!symbolsOk) errors.push(`Moedas inválidas (até ${MAX_SYMBOLS}, no formato BTCUSDT).`);
       if (isObj(sc)) {
         operation = {
           tradeValueUsd: typeof v === "number" ? Math.round(v * 100) / 100 : 0,
@@ -221,6 +230,7 @@ export function validateSettings(input: unknown): SettingsResult {
           earlyEntry: op.earlyEntry === true,
           profile: profile as RiskProfileId,
           closeAtEnd: closeAtEnd === true,
+          symbols: symbolsOk ? [...new Set(symbols as string[])] : [],
         };
       }
     }

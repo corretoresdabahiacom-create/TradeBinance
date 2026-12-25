@@ -34,7 +34,11 @@ export interface OperationSettings {
   profile: RiskProfileId;
   /** No fim do horário, fecha as posições que o robô abriu. */
   closeAtEnd: boolean;
+  /** Moedas que o robô opera. Vazio ou ausente = as do Railway. */
+  symbols?: string[];
 }
+
+export const MAX_SYMBOLS = 5;
 
 export type RiskProfileId = "conservador" | "moderado" | "agressivo";
 export const RISK_PROFILES: Record<RiskProfileId, { riskPerTradePct: number; maxDailyLossPct: number; maxOpenPositions: number; maxTradesPerDay: number; cooldownMin: number }> = {

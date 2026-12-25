@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { loadProviders, type AiProvider } from "../ai/providers";
 import { scanMarket } from "../ai/market-scan";
-import { AiWatcher, parseAiWatch, parseVerdict } from "../ai/watcher";
+import { AiDesk, describe as resumo, parseVerdict } from "../ai/desk";
+import { AiWatcher, parseAiWatch } from "../ai/watcher";
 import type { FuturesClient } from "../exchange/futures-client";
 import { srCandle } from "../signals/strategies";
 import { priceLevels, reversalAt } from "../signals/support-resistance";
@@ -70,7 +71,7 @@ const ai = (name: AiProvider["name"], decisao: string | Error, asked: string[] =
 type Ev = { symbol: string; type: string; message: string; data?: Record<string, any> };
 async function run(providers: AiProvider[], m = market(), max?: number) {
   const evs: Ev[] = [];
-  const w = new AiWatcher(m.client, providers, max);
+  const w = new AiWatcher(m.client, new AiDesk(providers, max));
   const emit = (symbol: string, type: string, _s: string, message: string, data?: Record<string, unknown>) => evs.push({ symbol, type, message, data });
   await w.tick({ interval: "15m", scanAt: 1 }, emit);
   return { w, evs, emit, of: (t: string) => evs.filter((e) => e.type === t) };
@@ -185,6 +186,28 @@ describe("conversa com Claude e ChatGPT", () => {
     expect(JSON.stringify(calls[1])).not.toContain("ka");
     expect(calls.every((c) => c.init.redirect === "error")).toBe(true);
     expect(loadProviders({}, f)).toEqual([]);
+  });
+
+  it("Gemini (chave gratuita) usa o próprio servidor e o formato dele", async () => {
+    let call: { url: string; init: RequestInit } | null = null;
+    const f = (async (url: string, init: RequestInit) => {
+      call = { url, init };
+      return new Response(JSON.stringify({ status: "completed", steps: [{ type: "thought" }, { type: "model_output", content: [{ type: "text", text: '{"decisao":"VENDA","motivo":"c"}' }] }] }));
+    }) as unknown as typeof fetch;
+    const [g] = loadProviders({ GEMINI_API_KEY: "kg" }, f);
+    expect(parseVerdict(g.name, await g.ask("sis", "usu", { type: "object" })).decision).toBe("VENDA");
+    expect(call!.url).toBe("https://generativelanguage.googleapis.com/v1beta/interactions");
+    expect((call!.init.headers as Record<string, string>)["x-goog-api-key"]).toBe("kg");
+    expect(JSON.parse(String(call!.init.body))).toMatchObject({ model: "gemini-3.8-flash", response_format: { mime_type: "application/json", schema: { type: "object" } } });
+  });
+
+  it("o resumo enviado tem velas, tipo de vela, suporte/resistência e indicadores", () => {
+    const r = resumo(series()) as Record<string, any>;
+    expect(r.suportes_resistencias.length).toBeGreaterThan(0);
+    expect(r.formas_possiveis_da_vela.ultima).toContain("Martelo");
+    expect(r.velas_da_mais_antiga_para_a_mais_nova).toHaveLength(40);
+    expect(r.volume_da_ultima_vela_vs_media_20).toBe(3);
+    for (const k of ["ema20", "ema50", "rsi14", "atr14"]) expect(Number.isFinite(r[k])).toBe(true);
   });
 
   it("erro explica o motivo; resposta fora do formato é recusada", async () => {

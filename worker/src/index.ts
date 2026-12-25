@@ -84,7 +84,7 @@ export interface Env {
 // IMPORTANTE: o arquivo principal do Worker só pode exportar o handler
 // (export default). Qualquer outro export (constante, função) faz o
 // runtime da Cloudflare recusar o Worker ao iniciar.
-const WORKER_VERSION = "2026.12.25e";
+const WORKER_VERSION = "2026.12.25f";
 
 const RATE_LIMIT_WINDOW_MS = 60_000;
 const RATE_LIMIT_MAX_REQUESTS = 120;

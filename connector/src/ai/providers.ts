@@ -1,12 +1,13 @@
-/** Claude (Anthropic) e ChatGPT (OpenAI): uma pergunta, uma resposta em JSON no formato pedido. */
+/** Claude (Anthropic), ChatGPT (OpenAI) e Gemini (Google, tem chave gratuita): uma pergunta, uma resposta em JSON no formato pedido. */
 export interface AiProvider {
-  name: "Claude" | "ChatGPT";
+  name: "Claude" | "ChatGPT" | "Gemini";
   model: string;
   ask(system: string, user: string, schema: Record<string, unknown>): Promise<unknown>;
 }
 
 const TIMEOUT_MS = 60_000;
-const MAX_TOKENS = 6_000;
+/** Inclui o raciocínio interno das IAs: curto demais corta a resposta. */
+const MAX_TOKENS = 12_000;
 
 async function post(fetchImpl: typeof fetch, name: string, url: string, headers: Record<string, string>, body: unknown): Promise<Record<string, unknown>> {
   const r = await fetchImpl(url, {
@@ -67,6 +68,23 @@ export function loadProviders(env: Record<string, string | undefined> = process.
         });
         const msg = (Array.isArray(j.output) ? j.output : []).find((x: { type?: string }) => x?.type === "message") as { content?: unknown } | undefined;
         return JSON.parse(firstText(msg?.content, "output_text"));
+      },
+    });
+  }
+  const geminiKey = env.GEMINI_API_KEY?.trim();
+  if (geminiKey) {
+    const model = env.GEMINI_MODEL?.trim() || "gemini-3.8-flash";
+    out.push({
+      name: "Gemini",
+      model,
+      async ask(system, user, schema) {
+        const j = await post(fetchImpl, "Gemini", "https://generativelanguage.googleapis.com/v1beta/interactions", { "x-goog-api-key": geminiKey }, {
+          model,
+          input: `${system}\n\n${user}`,
+          response_format: { type: "text", mime_type: "application/json", schema },
+        });
+        const step = (Array.isArray(j.steps) ? j.steps : []).filter((x: { type?: string }) => x?.type === "model_output").pop() as { content?: unknown } | undefined;
+        return JSON.parse(firstText(step?.content, "text"));
       },
     });
   }

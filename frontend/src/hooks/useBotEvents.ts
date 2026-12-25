@@ -7,6 +7,7 @@ const GENERAL_TYPES = [
   "signal",
   "pre_signal",
   "early_report",
+  "ai_read",
   "entry_rejected",
   "position_opened",
   "protection_failed",

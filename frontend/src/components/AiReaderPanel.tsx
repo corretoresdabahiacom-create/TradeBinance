@@ -38,7 +38,7 @@ interface ScanData {
 }
 interface ReadData {
   signal?: { symbol: string; interval: string; direction: "LONG" | "SHORT"; entryReference: number; stopLoss: number; takeProfit: number; setupName: string; reasons: string[]; candleCloseTime: number };
-  opinions?: Array<{ ai: string; decision: string; reason: string }>;
+  opinions?: Array<{ ai: string; decision: string; reason: string; analysis?: string[] }>;
 }
 
 const INTERVAL_MS = { "15m": 900_000, "1h": 3_600_000 };
@@ -93,7 +93,8 @@ export function AiReaderPanel({ editable, robotOnline }: { editable: boolean; ro
   const read = (e: BotEvent) => (e.data ?? {}) as ReadData;
   const all = (reads.data ?? []).filter((e) => e.type === "ai_read" || e.data?.ai === true);
   const signals = all.filter((e) => e.type === "signal").slice(0, 5);
-  const others = all.filter((e) => e.type === "ai_read").slice(0, 5);
+  const others = all.filter((e) => e.type === "ai_read" && e.data?.robot !== true).slice(0, 5);
+  const decisions = all.filter((e) => e.data?.robot === true).slice(0, 10);
   const lastCandle = candles.data?.[0];
   const why = !editable ? "Controle desligado no Worker: falta criar o ADMIN_TOKEN." : !admin.token ? "Destrave no quadro do robô para usar os botões." : null;
 
@@ -105,6 +106,27 @@ export function AiReaderPanel({ editable, robotOnline }: { editable: boolean; ro
         </h2>
         <span style={{ fontSize: 12, color: on && robotOnline ? "var(--bullish)" : "var(--text-muted)" }}>{!on ? "Desligado" : robotOnline ? `● Lendo as velas de ${cfg.data?.interval}` : "Ligado, esperando o robô"}</span>
       </div>
+
+      {decisions.length > 0 && (
+        <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+          <strong>Decisões das IAs nas entradas do robô</strong>
+          {decisions.map((e) => (
+            <details key={`${e.ts}-${e.symbol}`}>
+              <summary style={{ cursor: "pointer", color: e.data?.approved === true ? "var(--bullish)" : "var(--text)" }}>
+                {fmtDateTime(e.ts)} · {e.message}
+              </summary>
+              {(read(e).opinions ?? []).map((o) => (
+                <div key={o.ai} style={{ ...muted, marginTop: 4 }}>
+                  <strong>{o.ai}: {o.decision}.</strong> {o.reason}
+                  {(o.analysis ?? []).map((a) => (
+                    <div key={a}>{a}</div>
+                  ))}
+                </div>
+              ))}
+            </details>
+          ))}
+        </div>
+      )}
 
       <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
         <label style={{ display: "inline-flex", gap: 6, alignItems: "center" }}>
@@ -132,7 +154,7 @@ export function AiReaderPanel({ editable, robotOnline }: { editable: boolean; ro
       {waiting && robotOnline && <div style={muted}>Pedido enviado. A leitura leva cerca de 1 minuto.</div>}
       {scan && scan.ais.length === 0 && (
         <div role="alert" className="no-data" style={{ padding: "8px 12px", borderRadius: "var(--radius)" }}>
-          Nenhuma IA configurada. A lista abaixo usa só as contas do robô, e nenhum sinal sai sem IA. Crie ANTHROPIC_API_KEY e OPENAI_API_KEY no Railway.
+          Nenhuma IA configurada. A lista abaixo usa só as contas do robô, e nenhum sinal sai sem IA. Veja em “Onde colocar as chaves”, no quadro do robô.
         </div>
       )}
       {scan && scan.errors.length > 0 && <div role="alert" style={{ color: "var(--bearish)" }}>Falha na última leitura: {scan.errors.join(" · ")}</div>}
@@ -244,7 +266,7 @@ export function AiReaderPanel({ editable, robotOnline }: { editable: boolean; ro
         </details>
       )}
       <div style={{ ...muted, fontSize: 11 }}>
-        Só avisa, nunca envia ordem. O acerto real aparece na aba Histórico → Sinais catalogados → “Medir o que cada sinal teria dado”, nas linhas “IA confirmou” e “IA recusou”.
+        O Leitor só avisa, nunca envia ordem. O acerto real aparece na aba Histórico → Sinais catalogados → “Medir o que cada sinal teria dado”, nas linhas “IA confirmou” e “IA recusou”.
       </div>
     </section>
   );

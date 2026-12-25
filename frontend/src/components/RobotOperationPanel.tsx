@@ -7,7 +7,10 @@ import type { SaveResult } from "../hooks/usePatternData";
 import { HelpLink } from "../help/HelpContext";
 import { useAdminSession } from "../lib/admin-session";
 import { fetchMinEntries } from "../lib/min-entry";
+import type { BotEvent } from "../hooks/useBotEvents";
 import { AdminLock } from "./AdminLock";
+import { AiGate } from "./AiGate";
+import { SymbolPicker } from "./SymbolPicker";
 
 interface Props {
   settings: BotSettings | null;
@@ -17,6 +20,7 @@ interface Props {
   bots: BotStatusRow[];
   loadError: string | null;
   editable: boolean;
+  events: BotEvent[];
 }
 
 const PROFILE_NAME: Record<RiskProfileId, string> = { conservador: "Conservador", moderado: "Moderado", agressivo: "Agressivo" };
@@ -43,7 +47,7 @@ const CONFIRM: Record<Risky, { title: string; text: string; button: string }> = 
  * Cabine do robô, sempre visível no computador: estado, ligar, pausar, emergência, desligar, modelo de risco, valor das
  * entradas e horário. O valor começa em 0 (só sinaliza) e é um TETO: o tamanho pelo risco do modelo vale se for menor.
  */
-export function RobotOperationPanel({ settings, saveSettings, control, saveControl, bots, loadError, editable }: Props) {
+export function RobotOperationPanel({ settings, saveSettings, control, saveControl, bots, loadError, editable, events }: Props) {
   const admin = useAdminSession();
   const op: OperationSettings = { ...DEFAULT_OPERATION, ...settings?.operation };
   const [value, setValue] = useState(String(op.tradeValueUsd));
@@ -51,9 +55,12 @@ export function RobotOperationPanel({ settings, saveSettings, control, saveContr
   const [early, setEarly] = useState(op.earlyEntry);
   const [profile, setProfile] = useState(op.profile);
   const [closeAtEnd, setCloseAtEnd] = useState(op.closeAtEnd);
+  const [symbols, setSymbols] = useState(op.symbols ?? []);
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
   const [minNote, setMinNote] = useState<{ ok: boolean; text: string } | null>(null);
+  /** Mínimo que serve para todas as moedas, lido da Binance; 100 enquanto não foi consultado. */
+  const [minValue, setMinValue] = useState(100);
   const [minBusy, setMinBusy] = useState(false);
   const [confirming, setConfirming] = useState<Risky | null>(null);
 
@@ -65,14 +72,18 @@ export function RobotOperationPanel({ settings, saveSettings, control, saveContr
     setEarly(op.earlyEntry);
     setProfile(op.profile);
     setCloseAtEnd(op.closeAtEnd);
+    setSymbols(op.symbols ?? []);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [opKey]);
 
   const amount = Number(value.replace(",", "."));
   const valueOk = Number.isFinite(amount) && amount >= 0 && amount <= 10_000_000;
   const schedOk = !sched.enabled || (HHMM.test(sched.start) && HHMM.test(sched.end) && sched.start !== sched.end);
-  const next: OperationSettings = { tradeValueUsd: valueOk ? Math.round(amount * 100) / 100 : 0, schedule: sched, earlyEntry: early, profile, closeAtEnd };
-  const dirty = settings !== null && JSON.stringify(next) !== JSON.stringify({ tradeValueUsd: op.tradeValueUsd, schedule: op.schedule, earlyEntry: op.earlyEntry, profile: op.profile, closeAtEnd: op.closeAtEnd });
+  const next: OperationSettings = { tradeValueUsd: valueOk ? Math.round(amount * 100) / 100 : 0, schedule: sched, earlyEntry: early, profile, closeAtEnd, symbols };
+  const dirty = settings !== null && JSON.stringify(next) !== JSON.stringify({ tradeValueUsd: op.tradeValueUsd, schedule: op.schedule, earlyEntry: op.earlyEntry, profile: op.profile, closeAtEnd: op.closeAtEnd, symbols: op.symbols ?? [] });
+  const robot = bots.find((b) => b.mode !== null && b.symbols.length > 0);
+  /** Sem escolha salva no painel, valem as moedas que o robô está operando (BOT_SYMBOLS). */
+  const shownSymbols = symbols.length > 0 ? symbols : (robot?.symbols ?? []);
   const limits = RISK_PROFILES[profile];
   const running = control ? !control.stopAll && !control.disconnect && control.halt === "none" : false;
   const state: { text: string; color: string } = !control
@@ -118,9 +129,10 @@ export function RobotOperationPanel({ settings, saveSettings, control, saveContr
   const applyMinimum = async () => {
     setMinBusy(true);
     try {
-      const mins = await fetchMinEntries(bots.find((b) => b.symbols.length > 0)?.symbols ?? ["BTCUSDT"]);
+      const mins = await fetchMinEntries(shownSymbols.length > 0 ? shownSymbols : ["BTCUSDT"]);
       const top = Math.max(...mins.map((m) => m.value));
       setValue(String(top));
+      setMinValue(top);
       setMinNote({ ok: true, text: `Mínimo agora: ${mins.map((m) => `${m.symbol.replace("USDT", "")} ${n(m.value)}`).join(" · ")}. Coloquei ${n(top)}, que serve para todas. Falta salvar.` });
     } catch (err) {
       setMinNote({ ok: false, text: `Não consegui ler os mínimos da Binance (${(err as Error).message}).` });
@@ -147,6 +159,7 @@ export function RobotOperationPanel({ settings, saveSettings, control, saveContr
       ))}
       {bots.length === 0 && <div style={muted}>O robô no Railway ainda não deu sinal.</div>}
       {!editable && control && <div style={{ ...muted, color: "var(--bearish)" }}>Botões desligados: o Worker está sem ADMIN_TOKEN (Ajuda → Senhas).</div>}
+      <SymbolPicker value={shownSymbols} onChange={setSymbols} changed={JSON.stringify(symbols) !== JSON.stringify(op.symbols ?? [])} />
       {editable && <AdminLock />}
 
       <div className="robot-buttons">
@@ -183,6 +196,8 @@ export function RobotOperationPanel({ settings, saveSettings, control, saveContr
         </div>
       )}
 
+      <AiGate ai={robot?.ai} events={events} />
+
       <hr style={{ border: 0, borderTop: "1px solid var(--border)", width: "100%", margin: 0 }} />
 
       <label style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, fontSize: 13 }}>
@@ -197,9 +212,9 @@ export function RobotOperationPanel({ settings, saveSettings, control, saveContr
           {minNote.text}
         </span>
       )}
-      {valueOk && amount > 0 && amount < 100 && (
+      {valueOk && amount > 0 && amount < minValue && (
         <div role="status" className="field-error">
-          Valor baixo: a Binance recusa entradas abaixo do mínimo do par (cerca de 100 USDT no BTC e 20 no ETH). Clique em “Usar o valor mínimo”.
+          Valor baixo: a Binance pode recusar entradas em alguma das moedas. Clique em “Usar o valor mínimo”.
         </div>
       )}
       <div role="group" aria-label="Modelo do robô" className="profile-toggle">

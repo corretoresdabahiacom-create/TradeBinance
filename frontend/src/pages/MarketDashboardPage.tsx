@@ -73,6 +73,10 @@ export function MarketDashboardPage({ symbol = "BTCUSDT" }: MarketDashboardPageP
   const botControl = useBotControl();
   const bot = useBotSettings();
   const [tab, setTab] = useState<Tab>("operar");
+  const [picked, setPicked] = useState(symbol);
+  const coins = botControl.bots.find((b) => b.mode !== null && b.symbols.length > 0)?.symbols ?? [symbol];
+  /** Moeda do gráfico e da entrada manual: só as que o robô acompanha. */
+  const coin = coins.includes(picked) ? picked : coins[0];
   usePresence();
   useAlertIcon(botEvents ?? []);
 
@@ -96,10 +100,12 @@ export function MarketDashboardPage({ symbol = "BTCUSDT" }: MarketDashboardPageP
       label: "Operar",
       body: (
         <CandleChart
-          symbol={symbol}
+          symbol={coin}
+          symbols={coins}
+          onSymbol={setPicked}
           events={botEvents}
           bots={botControl.bots}
-          below={(interval) => <ManualEntryForm symbol={symbol} interval={interval} control={botControl.control} editable={botControl.editable} events={botEvents ?? []} />}
+          below={(interval) => <ManualEntryForm symbol={coin} interval={interval} control={botControl.control} editable={botControl.editable} events={botEvents ?? []} />}
         />
       ),
     },
@@ -138,7 +144,7 @@ export function MarketDashboardPage({ symbol = "BTCUSDT" }: MarketDashboardPageP
       ),
     },
     { id: "historico", label: "Histórico", body: <Level3Detail view="historico" summary={summary} botEvents={botEvents} botError={botError} symbol={symbol} bot={bot} /> },
-    { id: "agendar", label: "Agendar", body: <CatalogScheduler symbol={symbol} control={botControl.control} editable={botControl.editable} /> },
+    { id: "agendar", label: "Agendar", body: <CatalogScheduler symbol={coin} control={botControl.control} editable={botControl.editable} /> },
     {
       id: "ajustes",
       label: "Ajustes",
@@ -195,6 +201,7 @@ export function MarketDashboardPage({ symbol = "BTCUSDT" }: MarketDashboardPageP
                 bots={botControl.bots}
                 loadError={botControl.error}
                 editable={bot.editable && botControl.editable}
+                events={botEvents ?? []}
               />
             </SectionBoundary>
           </div>

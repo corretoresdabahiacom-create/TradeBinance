@@ -885,7 +885,11 @@ export const HELP_SECTIONS: Array<HelpSection & { group: (typeof HELP_GROUPS)[nu
         />
         <p>
           O agressivo arrisca mais dinheiro; não acerta mais. Os três só operam o que passou no backtest. Uma posição por par: para ter 2 ou 3 abertas,
-          coloque mais pares em <C>BOT_SYMBOLS</C>.
+          inclua mais moedas em <strong>Moedas que o robô opera</strong>. A troca vale em alguns minutos; moeda com operação aberta só sai depois que ela fecha.
+        </p>
+        <p>
+          <strong>IAs:</strong> com chave configurada, cada sinal das regras é estudado pelas IAs (tendência, suporte e resistência, tipo de vela, médias, RSI, ATR e
+          volume) e o robô só entra se todas que responderem aprovarem. Se nenhuma responder, ele não entra. As entradas manuais e o Programador não passam pelas IAs.
         </p>
         <p>
           <strong>Valor de cada entrada:</strong> é um teto em USDT; 0 = só sinaliza. <strong>Só a banca:</strong> a posição nunca passa do saldo livre
@@ -1516,9 +1520,9 @@ LIVE_TRADING_CONFIRM=EU_ENTENDO_QUE_E_DINHEIRO_REAL`}</Cmd>
           [<C key="6">LIVE_TRADING_CONFIRM</C>, "Frase obrigatória para o modo real."],
           [<C key="7">BINANCE_API_KEY / SECRET</C>, "Chaves da conta real (modo Real; na testnet servem se não houver as chaves próprias)."],
           [<C key="7b">BINANCE_TESTNET_API_KEY / SECRET</C>, "Chaves da testnet (modo Testnet). Opcionais: sem elas vale BINANCE_API_KEY/SECRET."],
-          [<C key="7c">ANTHROPIC_API_KEY / OPENAI_API_KEY</C>, "Chaves da Claude e do ChatGPT para o Leitor de mercado. Ficam só no Railway; cada análise é cobrada na sua conta."],
+          [<C key="7c">ANTHROPIC_API_KEY / OPENAI_API_KEY / GEMINI_API_KEY</C>, "Chaves de Claude, ChatGPT e Gemini. Com uma ou mais, o robô só entra se todas que responderem aprovarem. Ficam só no Railway. Claude e ChatGPT cobram por uso; o Gemini tem chave gratuita com limite."],
           [<C key="7d">AI_MAX_PER_DAY</C>, "Teto de análises das IAs por dia (padrão 40)."],
-          [<C key="8">BOT_SYMBOLS</C>, "Ativos que o robô analisa (separados por vírgula)."],
+          [<C key="8">BOT_SYMBOLS</C>, "Moedas usadas enquanto você não escolher outras no quadro do robô."],
           [<C key="9">BOT_INTERVALS</C>, "Tempos gráficos (ex.: 15m,1h)."],
           [<C key="10">BOT_STRATEGIES</C>, "Vazio = todas as 5 estratégias."],
           [<C key="11">REQUIRE_ELIGIBILITY</C>, "true = só opera estratégias aprovadas no backtest (false só é aceito em papel)."],

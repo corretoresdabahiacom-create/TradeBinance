@@ -1,14 +1,12 @@
 import { INTERVAL_MS } from "../backtest/data";
 import type { BotEventType, Severity } from "../bot/events";
 import type { FuturesClient } from "../exchange/futures-client";
-import { atrSeries, emaSeries, rsiSeries } from "../patterns/features";
 import { closedCandlesOnly } from "../signals/indicators";
 import { checkRiskDistance } from "../signals/risk-distance";
 import { ALL_STRATEGIES, srCandle } from "../signals/strategies";
-import { priceLevels } from "../signals/support-resistance";
-import type { Candle, StrategySignal } from "../signals/types";
-import { COST_PCT, scanMarket, type ScanRow } from "./market-scan";
-import type { AiProvider } from "./providers";
+import type { StrategySignal } from "../signals/types";
+import { clip, type AiDesk } from "./desk";
+import { scanMarket, type ScanRow } from "./market-scan";
 
 export interface AiWatchConfig {
   interval: "15m" | "1h";
@@ -23,12 +21,6 @@ export function parseAiWatch(raw: unknown): AiWatchConfig | null {
   return { interval: o.interval, scanAt: typeof o.scanAt === "number" ? o.scanAt : 0 };
 }
 
-export interface Opinion {
-  ai: string;
-  decision: "COMPRA" | "VENDA" | "AGUARDAR";
-  reason: string;
-}
-
 type Emit = (symbol: string, type: BotEventType, severity: Severity, message: string, data?: Record<string, unknown>) => unknown;
 
 const WATCH = 8;
@@ -36,26 +28,8 @@ const RESCAN_MS = 6 * 3_600_000;
 /** Espera a Binance fechar a vela antes de ler, e desiste se a vela já fechou há muito tempo. */
 const SETTLE_MS = 3_000;
 const LATE_MS = 5 * 60_000;
-const HIGHER: Record<AiWatchConfig["interval"], string> = { "15m": "1h", "1h": "4h" };
 /** Velas em suporte/resistência primeiro; depois as demais estratégias do robô. */
 const SETUPS = [srCandle, ...ALL_STRATEGIES.filter((s) => s !== srCandle)];
-
-const TRADER =
-  "Você é um trader profissional de futuros da Binance, disciplinado e cético: a sua prioridade é não perder dinheiro. " +
-  "Use SOMENTE os números recebidos, que são reais da Binance; nunca invente preço, notícia ou indicador. " +
-  "Leia tendência (tempo atual e maior), suporte e resistência, modelo e posição da vela (martelo, martelo invertido, enforcado, estrela cadente, engolfo, harami, doji, estrelas), volume, RSI e espaço até o próximo nível. " +
-  "Dê mais peso à tendência do que ao formato isolado da vela: em cripto, a maioria dos padrões de vela sozinhos não se mostrou útil. " +
-  `Cada operação custa ${COST_PCT}% entre taxas e slippage. Responda em português, curto e direto.`;
-
-const VERDICT_SCHEMA = {
-  type: "object",
-  additionalProperties: false,
-  required: ["decisao", "motivo"],
-  properties: {
-    decisao: { type: "string", enum: ["COMPRA", "VENDA", "AGUARDAR"] },
-    motivo: { type: "string", description: "até 2 frases" },
-  },
-};
 
 const PICK_SCHEMA = {
   type: "object",
@@ -71,32 +45,6 @@ const PICK_SCHEMA = {
   },
 };
 
-const clip = (v: unknown, n: number) => (typeof v === "string" ? v.trim().slice(0, n) : "");
-
-export function parseVerdict(ai: string, raw: unknown): Opinion {
-  const o = raw as { decisao?: unknown; motivo?: unknown } | null;
-  const d = o?.decisao;
-  if (d !== "COMPRA" && d !== "VENDA" && d !== "AGUARDAR") throw new Error("decisão fora do formato");
-  return { ai, decision: d, reason: clip(o?.motivo, 400) };
-}
-
-/** Resumo numérico do gráfico para a IA: são as mesmas velas da tela da Binance, sem erro de leitura de imagem. */
-export function describe(candles: Candle[]): Record<string, unknown> {
-  const n = candles.length - 1;
-  const closes = candles.map((c) => c.close);
-  const p = (v: number) => Number(v.toPrecision(7));
-  const atr = atrSeries(candles)[n];
-  return {
-    ema20: p(emaSeries(closes, 20)[n]),
-    ema50: p(emaSeries(closes, 50)[n]),
-    rsi14: Math.round(rsiSeries(candles)[n]),
-    atr14: p(atr),
-    suportes_resistencias: priceLevels(candles, atr).map((l) => ({ preco: p(l.price), toques: l.touches })),
-    velas_da_mais_antiga_para_a_mais_nova: candles.slice(-40).map((c) => [p(c.open), p(c.high), p(c.low), p(c.close), Math.round(c.volume)]),
-    formato_da_vela: "[abertura, máxima, mínima, fechamento, volume]",
-  };
-}
-
 /**
  * LEITOR DE MERCADO: roda no Railway, com o painel aberto ou fechado. Varre a Binance Futures, escolhe os pares e, a
  * cada vela fechada, procura entradas neles. As regras acham a oportunidade; as IAs confirmam ou recusam. Sinal só sai
@@ -111,14 +59,16 @@ export class AiWatcher {
   private lastCandle = 0;
   private interval: string | null = null;
   private watch: string[] = [];
-  private day = "";
-  private used = 0;
 
   constructor(
     private readonly market: FuturesClient,
-    private readonly providers: AiProvider[],
-    private readonly maxPerDay = 40
+    private readonly desk: AiDesk
   ) {}
+
+  /** O Leitor só gasta metade do teto: a outra metade fica para as entradas do robô. */
+  private get limit(): number {
+    return Math.ceil(this.desk.maxPerDay / 2);
+  }
 
   /** Chamado a cada poucos segundos. Uma leitura por vez; erro nunca derruba o connector. */
   async tick(cfg: AiWatchConfig | null, emit: Emit): Promise<void> {
@@ -159,32 +109,10 @@ export class AiWatcher {
     }
   }
 
-  /** Reserva uma análise no teto diário (cada uma custa dinheiro nas contas das IAs). */
-  private allow(): boolean {
-    const d = new Date().toISOString().slice(0, 10);
-    if (d !== this.day) {
-      this.day = d;
-      this.used = 0;
-    }
-    if (this.used >= this.maxPerDay) return false;
-    this.used++;
-    return true;
-  }
-
-  private async askAll<T>(user: string, schema: Record<string, unknown>, parse: (ai: string, raw: unknown) => T): Promise<{ answers: T[]; errors: string[] }> {
-    if (this.providers.length === 0) return { answers: [], errors: [] };
-    if (!this.allow()) return { answers: [], errors: [`teto de ${this.maxPerDay} análises por dia atingido`] };
-    const res = await Promise.allSettled(this.providers.map(async (p) => parse(p.name, await p.ask(TRADER, user, schema))));
-    return {
-      answers: res.flatMap((x) => (x.status === "fulfilled" ? [x.value] : [])),
-      errors: res.flatMap((x, i) => (x.status === "rejected" ? [`${this.providers[i].name}: ${(x.reason as Error).message}`.slice(0, 220)] : [])),
-    };
-  }
-
   private async scan(interval: string, emit: Emit): Promise<void> {
     const rows = await scanMarket(this.market, interval);
     const known = new Set(rows.map((r) => r.symbol));
-    const { answers, errors } = await this.askAll(
+    const { answers, errors } = await this.desk.askAll(
       `Tempo gráfico: ${interval}. Escolha os pares com melhores condições para operar agora (tendência clara, custo baixo frente ao movimento, liquidez, espaço até o próximo nível). Só pares desta lista:\n${JSON.stringify(rows.slice(0, 20))}`,
       PICK_SCHEMA,
       (ai, raw) => {
@@ -192,7 +120,8 @@ export class AiWatcher {
         if (!Array.isArray(o?.escolhas)) throw new Error("escolhas fora do formato");
         const picks = o.escolhas.filter((e) => typeof e?.symbol === "string" && known.has(e.symbol)).slice(0, WATCH);
         return { ai, summary: clip(o.resumo, 400), picks: picks.map((e) => ({ symbol: e.symbol as string, reason: clip(e.motivo, 200) })) };
-      }
+      },
+      this.limit
     );
     const votes = (s: string) => answers.filter((a) => a.picks.some((p) => p.symbol === s)).length;
     // Mais votos primeiro; empate (ou sem IA) pela nota.
@@ -206,10 +135,10 @@ export class AiWatcher {
       analysed: rows.length,
       pairs,
       summaries: answers.map((a) => ({ ai: a.ai, summary: a.summary })),
-      ais: this.providers.map((p) => `${p.name} (${p.model})`),
+      ais: this.desk.providers.map((p) => `${p.name} (${p.model})`),
       errors,
-      used: this.used,
-      maxPerDay: this.maxPerDay,
+      used: this.desk.used,
+      maxPerDay: this.desk.maxPerDay,
     });
   }
 
@@ -228,20 +157,10 @@ export class AiWatcher {
     }
     if (!signal) return false;
 
-    const higher = closedCandlesOnly(await this.market.klines(symbol, HIGHER[interval], 200), this.market.serverNow());
-    const { answers, errors } = await this.askAll(
-      `Par ${symbol}, tempo ${interval}. As regras encontraram: ${signal.strategyName}, ${signal.direction === "LONG" ? "COMPRA" : "VENDA"}.\n` +
-        `Motivos: ${signal.reasons.join(" ")}\nEntrada ${signal.entryReference}, stop ${signal.stopLoss}, alvo ${signal.takeProfit}. Funding ${fundingRate}.\n` +
-        `Vale entrar na próxima vela? Responda a direção se concordar, ou AGUARDAR se houver dúvida.\n` +
-        `Gráfico ${interval}: ${JSON.stringify(describe(candles))}\nGráfico ${HIGHER[interval]}: ${JSON.stringify(describe(higher))}`,
-      VERDICT_SCHEMA,
-      parseVerdict
-    );
+    const { opinions: answers, errors, approved } = await this.desk.review(this.market, signal, candles, fundingRate, this.limit);
     const want = signal.direction === "LONG" ? "COMPRA" : "VENDA";
-    const heard = answers.length > 0;
-    const confirmed = answers.every((a) => a.decision === want);
     // Sem resposta de IA não há confirmação nem recusa: não vira sinal das IAs nem entra na medição delas.
-    if (!heard) {
+    if (approved === null) {
       emit(symbol, "ai_read", "info", `${symbol}: ${signal.strategyName} (${want}) sem avaliação das IAs${errors.length ? ` — ${errors.join(" · ")}` : ": falta configurar a chave"}.`, { setup: signal, errors });
       return true;
     }
@@ -255,15 +174,15 @@ export class AiWatcher {
     }
     emit(
       symbol,
-      confirmed ? "signal" : "ai_read",
+      approved ? "signal" : "ai_read",
       "info",
-      confirmed ? `IA confirmou ${want} em ${symbol} (${interval}): ${signal.strategyName}.` : `IA recusou ${want} em ${symbol} (${interval}): ${signal.strategyName}.`,
+      approved ? `IA confirmou ${want} em ${symbol} (${interval}): ${signal.strategyName}.` : `IA recusou ${want} em ${symbol} (${interval}): ${signal.strategyName}.`,
       {
         ai: true,
         eligible: false, // só o backtest aprova; a opinião das IAs é medida no teste em frente
         opinions: answers,
         errors,
-        signal: { ...signal, entryReference: price, rewardRisk, setupName: signal.strategyName, strategyName: confirmed ? "IA confirmou" : "IA recusou" },
+        signal: { ...signal, entryReference: price, rewardRisk, setupName: signal.strategyName, strategyName: approved ? "IA confirmou" : "IA recusou" },
       }
     );
     return true;

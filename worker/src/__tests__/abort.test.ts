@@ -53,6 +53,9 @@ describe("operações ao vivo no status", () => {
     expect(v.ok && v.status.positions).toEqual([p]);
     const old = validateStatus(base);
     expect(old.ok && old.status.positions).toEqual([]);
+    const ai = { names: ["Claude"], used: 1, max: 40, error: null };
+    const withAi = validateStatus({ ...base, ai: { ...ai, chave: "sk-segredo" } });
+    expect(withAi.ok && withAi.status.ai).toEqual(ai);
     for (const bad of [[{ ...p, symbol: "<b>" }], [{ ...p, quantity: "1" }], [null], "x"]) expect(validateStatus({ ...base, positions: bad }).ok).toBe(false);
   });
 });

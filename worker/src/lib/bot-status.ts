@@ -22,6 +22,23 @@ export interface BotStatus {
   startedAt: number | null;
   /** Tempos medidos pelo connector (ms; slippage em %). Opcional: connectors antigos não mandam. */
   latency?: LatencyInfo | null;
+  /** IAs com chave no Railway (só os nomes; a chave nunca passa por aqui). null = connector antigo ou sem robô. */
+  ai?: AiStatus | null;
+}
+
+export interface AiStatus {
+  names: string[];
+  used: number;
+  max: number;
+  error: string | null;
+}
+
+function validateAi(v: unknown): AiStatus | null {
+  const o = v as Record<string, unknown> | null | undefined;
+  const count = (x: unknown): x is number => Number.isInteger(x) && (x as number) >= 0 && (x as number) <= 1e6;
+  const names = strList(o?.names, 5, 20);
+  if (!o || !names || !count(o.used) || !count(o.max)) return null;
+  return { names, used: o.used, max: o.max, error: typeof o.error === "string" ? o.error.slice(0, 300) : null };
 }
 
 export interface LivePosition {
@@ -110,7 +127,7 @@ export function validateStatus(input: unknown): { ok: true; status: BotStatus } 
   if (latency === "invalid") return { ok: false, error: "latency inválido." };
   return {
     ok: true,
-    status: { botId: o.botId, mode: o.mode as TradingModeName | null, state: o.state as BotState, symbols, intervals, strategies, openPositions: open, positions, startedAt: startedAt as number | null, latency },
+    status: { botId: o.botId, mode: o.mode as TradingModeName | null, state: o.state as BotState, symbols, intervals, strategies, openPositions: open, positions, startedAt: startedAt as number | null, latency, ai: validateAi(o.ai) },
   };
 }
 

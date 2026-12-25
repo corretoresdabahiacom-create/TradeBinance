@@ -10,7 +10,7 @@ it("para de enviar padrões novos ao passar do teto do dia e volta no dia seguin
   let posts = 0;
   const fetchImpl = async () => (posts++, new Response(JSON.stringify({ inserted: 5000 })));
   const bot = Object.assign(Object.create(TradingBot.prototype), {
-    worker: { workerUrl: "", token: "", fetchImpl }, uploading: false, uploadAt: 0, uploadDay: 0, uploadedToday: 0,
+    worker: { workerUrl: "", token: "", fetchImpl }, uploading: false, uploadAt: 0,
     patterns: { drainDone: () => [occ], requeue: () => undefined },
   });
   for (let i = 0; i < 5; i++) {

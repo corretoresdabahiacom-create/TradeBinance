@@ -62,6 +62,15 @@ export interface BotStatusRow {
   seenAt: number;
   /** Tempos medidos pelo connector (ms; slippage em %). */
   latency?: LatencyInfo | null;
+  /** IAs com chave no Railway. Ausente = robô antigo. */
+  ai?: AiStatus | null;
+}
+
+export interface AiStatus {
+  names: string[];
+  used: number;
+  max: number;
+  error: string | null;
 }
 
 export interface LatencyStat {

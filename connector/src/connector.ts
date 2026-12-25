@@ -19,6 +19,7 @@ import { TradingBot } from "./bot/bot";
 import { latency } from "./bot/latency";
 import { Notifier } from "./notify/notifier";
 import { loadNotifyConfig } from "./notify/config";
+import { AiDesk } from "./ai/desk";
 import { loadProviders } from "./ai/providers";
 import { AiWatcher } from "./ai/watcher";
 import { FuturesClient, FUTURES_PROD_URL } from "./exchange/futures-client";
@@ -337,6 +338,8 @@ const STOP_POLL_WINDOW_MS = Math.max(0, Number(process.env.STOP_POLL_WINDOW_SECO
 const STOP_WAKE_MS = Math.max(0, Number(process.env.STOP_WAKE_MINUTES ?? "0") || 0) * 60_000;
 
 let bot: TradingBot | null = null;
+/** Quem tem chave no Railway decide as entradas junto com as regras. */
+const aiDesk = new AiDesk(loadProviders(), Math.max(1, Number(process.env.AI_MAX_PER_DAY) || 40));
 let botEvents: EventReporter | null = null;
 let notifier: Notifier | null = null;
 let botMode: TradingMode | null = null;
@@ -379,7 +382,7 @@ function startBot(mode: TradingMode): void {
   } catch (err) {
     botEvents.emit(cfg.symbols[0], "error", "warning", `Avisos NÃO ligados: ${(err as Error).message}`);
   }
-  const b = new TradingBot(cfg, botEvents, { workerUrl: WORKER_URL, token: INGEST_TOKEN, stopPollWindowMs: STOP_POLL_WINDOW_MS, stopWakeMs: STOP_WAKE_MS });
+  const b = new TradingBot(cfg, botEvents, { workerUrl: WORKER_URL, token: INGEST_TOKEN, stopPollWindowMs: STOP_POLL_WINDOW_MS, stopWakeMs: STOP_WAKE_MS }, aiDesk);
   bot = b;
   botMode = cfg.mode;
   b.start().catch((err) => {
@@ -426,6 +429,7 @@ async function postStatus(): Promise<void> {
         intervals: [] as string[],
         strategies: [] as string[],
         openPositions: 0,
+        ai: null,
         positions: [],
         startedAt: null,
         latency: latency.snapshot(),
@@ -449,7 +453,7 @@ async function postStatus(): Promise<void> {
   }
 }
 
-const aiWatcher = new AiWatcher(new FuturesClient({ baseUrl: FUTURES_PROD_URL }), loadProviders(), Math.max(1, Number(process.env.AI_MAX_PER_DAY) || 40));
+const aiWatcher = new AiWatcher(new FuturesClient({ baseUrl: FUTURES_PROD_URL }), aiDesk);
 
 let reconciling = false;
 /**

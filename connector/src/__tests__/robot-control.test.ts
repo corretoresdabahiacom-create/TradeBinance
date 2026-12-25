@@ -5,6 +5,8 @@ import { EventReporter, type BotEvent } from "../bot/events";
 import { DEFAULT_SETTINGS, RISK_PROFILES } from "../patterns/settings";
 import { turtleBreakout } from "../signals/strategies";
 import type { Candle } from "../signals/types";
+import { AiDesk } from "../ai/desk";
+import type { AiProvider } from "../ai/providers";
 import { paperRoute } from "./fake-paper-route";
 
 const M15 = 900_000;
@@ -40,7 +42,7 @@ function binance() {
     { filterType: "MIN_NOTIONAL", notional: "100" },
   ];
   const body: Record<string, unknown> = {
-    "/fapi/v1/exchangeInfo": { symbols: ["BTCUSDT", "ETHUSDT"].map((symbol) => ({ symbol, status: "TRADING", contractType: "PERPETUAL", quoteAsset: "USDT", filters })) },
+    "/fapi/v1/exchangeInfo": { symbols: ["BTCUSDT", "ETHUSDT", "SOLUSDT"].map((symbol) => ({ symbol, status: "TRADING", contractType: "PERPETUAL", quoteAsset: "USDT", filters })) },
     "/fapi/v1/klines": rows,
     "/fapi/v1/premiumIndex": { markPrice: "66500", lastFundingRate: "0.0001" },
     "/fapi/v1/fundingRate": [],
@@ -51,7 +53,7 @@ function binance() {
   }) as unknown as typeof fetch;
 }
 
-async function start(operation: object) {
+async function start(operation: object, desk: AiDesk | null = null, waitOpen = true) {
   vi.stubGlobal("fetch", binance());
   const s = { settings: { ...DEFAULT_SETTINGS, operation: { ...DEFAULT_SETTINGS.operation, tradeValueUsd: 1_000, ...operation } }, orders: [] as object[], results: [] as Array<{ id: string; status: string; message: string }> };
   const paper = paperRoute();
@@ -66,9 +68,9 @@ async function start(operation: object) {
   }) as unknown as typeof fetch;
   const events = new Reporter();
   const cfg = loadBotConfig({ BOT_SYMBOLS: "BTCUSDT,ETHUSDT", BOT_INTERVALS: "15m", BOT_STRATEGIES: "range_breakout", REQUIRE_ELIGIBILITY: "false", PAPER_START_BALANCE: "10000", EARLY_BACKTEST_DAYS: "0" });
-  const bot = new TradingBot(cfg, events, { workerUrl: "https://w.fake", token: "t", fetchImpl, controlPollMs: 20 });
+  const bot = new TradingBot(cfg, events, { workerUrl: "https://w.fake", token: "t", fetchImpl, controlPollMs: 20 }, desk);
   await bot.start();
-  await until(() => events.captured.some((e) => e.type === "position_opened"));
+  if (waitOpen) await until(() => events.captured.some((e) => e.type === "position_opened"));
   await (bot as unknown as { tickInFlight: Promise<void> }).tickInFlight;
   return { bot, events, s };
 }
@@ -184,5 +186,85 @@ describe("rompimento das Tartarugas", () => {
   it("não persegue: segundo fechamento seguido fora do canal e mercado parado não disparam", () => {
     expect(turtleBreakout.detect([...flat, bar(60, 103), bar(61, 106)], ctx)).toBeNull();
     expect(turtleBreakout.detect(flat, ctx)).toBeNull();
+  });
+});
+
+describe("IAs decidem a entrada do robô", () => {
+  const says = (name: AiProvider["name"], decisao: string | Error, asked: string[] = []): AiProvider => ({
+    name,
+    model: "teste",
+    ask: async (_s, user) => {
+      asked.push(user);
+      if (decisao instanceof Error) throw decisao;
+      return { tendencia: "alta", suporte_resistencia: "livre", velas: "marubozu", indicadores: "RSI 60", decisao, motivo: "porque sim" };
+    },
+  });
+  const reads = (e: Reporter) => e.captured.filter((x) => x.type === "ai_read");
+
+  it("todas aprovam: estudam velas, níveis e indicadores ANTES, e só então o robô entra", async () => {
+    const asked: string[] = [];
+    const { bot, events } = await start({}, new AiDesk([says("Claude", "COMPRA", asked), says("ChatGPT", "COMPRA")]));
+    for (const w of ["suportes_resistencias", "formas_possiveis_da_vela", "rsi14", "ema50", "atr14", "Gráfico 1h"]) expect(asked[0]).toContain(w);
+    const kinds = events.captured.filter((e) => e.symbol === "BTCUSDT").map((e) => e.type);
+    expect(kinds.indexOf("ai_read")).toBeLessThan(kinds.indexOf("position_opened"));
+    expect(reads(events)[0].data).toMatchObject({ robot: true, approved: true, opinions: [{ ai: "Claude" }, { ai: "ChatGPT" }] });
+    expect(bot.snapshot().ai).toMatchObject({ names: ["Claude", "ChatGPT"], error: null });
+    await bot.stop();
+  });
+
+  it("uma recusa, todas falham ou o teto acaba: o robô NÃO entra", async () => {
+    for (const desk of [new AiDesk([says("Claude", "COMPRA"), says("ChatGPT", "AGUARDAR")]), new AiDesk([says("Claude", new Error("HTTP 401 (chave inválida)"))]), new AiDesk([says("Claude", "COMPRA")], 0)]) {
+      const { bot, events } = await start({}, desk, false);
+      await until(() => reads(events).length === 2);
+      await new Promise((r) => setTimeout(r, 50));
+      expect(bot.snapshot().positions).toEqual([]);
+      expect(reads(events)[0].data!.approved).not.toBe(true);
+      await bot.stop();
+    }
+  });
+
+  it("IA lenta não trava o robô, e pausar enquanto ela pensa impede a entrada", async () => {
+    let answer: (() => void) | null = null;
+    const slow: AiProvider = { name: "Claude", model: "t", ask: () => new Promise((r) => (answer = () => r({ decisao: "COMPRA", motivo: "ok" }))) };
+    const { bot, events } = await start({ symbols: ["BTCUSDT"] }, new AiDesk([slow]), false);
+    await until(() => answer !== null);
+    await (bot as unknown as { tickInFlight: Promise<void> }).tickInFlight; // o ciclo terminou sem esperar a IA
+    (bot as unknown as { pollControl: () => Promise<void> }).pollControl = async () => undefined;
+    (bot as unknown as { control: object }).control = { halt: "pause", disconnect: false, stopAll: false, mode: null };
+    answer!();
+    await until(() => reads(events).length === 1);
+    await new Promise((r) => setTimeout(r, 50));
+    expect(bot.snapshot().positions).toEqual([]);
+    await bot.stop();
+  });
+});
+
+describe("moedas escolhidas no painel", () => {
+  type Inner = { settingsAt: number; tick(): Promise<void>; symbolsBusy: boolean; symbolsRetryAt: number };
+  const change = async (bot: TradingBot, s: { settings: { operation: object } }, symbols: string[]) => {
+    s.settings = { ...s.settings, operation: { ...s.settings.operation, symbols } } as never;
+    const inner = bot as unknown as Inner;
+    [inner.settingsAt, inner.symbolsRetryAt] = [0, 0];
+    await inner.tick();
+    await until(() => !inner.symbolsBusy);
+  };
+
+  it("começa com a lista do painel, não com a do Railway", async () => {
+    const { bot } = await start({ symbols: ["SOLUSDT"] });
+    expect(bot.snapshot().symbols).toEqual(["SOLUSDT"]);
+    expect(bot.snapshot().positions.map((p) => p.symbol)).toEqual(["SOLUSDT"]);
+    await bot.stop();
+  });
+
+  it("inclui sem reiniciar; não larga moeda com operação aberta; moeda inexistente fica fora com aviso", async () => {
+    const { bot, events, s } = await start({ profile: "conservador" });
+    expect(bot.snapshot().positions.map((p) => p.symbol)).toEqual(["BTCUSDT"]);
+    await change(bot, s as never, ["BTCUSDT", "ETHUSDT", "SOLUSDT", "NAOEXISTEUSDT"]);
+    expect(bot.snapshot().symbols).toEqual(["BTCUSDT", "ETHUSDT", "SOLUSDT"]);
+    expect(events.captured.some((e) => e.symbol === "NAOEXISTEUSDT" && e.type === "error")).toBe(true);
+    await change(bot, s as never, ["SOLUSDT"]);
+    expect(bot.snapshot().symbols).toContain("BTCUSDT");
+    expect(events.captured.some((e) => /esperando a operação em BTCUSDT/.test(e.message))).toBe(true);
+    await bot.stop();
   });
 });

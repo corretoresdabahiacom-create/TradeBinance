@@ -249,6 +249,11 @@ export class PatternEngine {
     });
   }
 
+  /** Moeda que saiu da lista do robô. */
+  forget(symbol: string): void {
+    for (const [k, st] of this.combos) if (st.symbol === symbol) this.combos.delete(k);
+  }
+
   /** Bases formadas no último candle conhecido (ainda aguardando o candle de entrada). */
   pending(symbol: string, interval: string): PendingBase[] {
     return this.combos.get(this.key(symbol, interval))?.pending ?? [];

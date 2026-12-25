@@ -35,6 +35,7 @@ import { planOrder } from "./sizing";
 import { planManualEntry } from "./manual-entry";
 import { earlyTarget, estimateCosts, latency, netEdgeProblem, volPerMinuteFromAtr, type CostEstimate } from "./latency";
 import type { OrderPlan } from "./sizing";
+import type { AiDesk } from "../ai/desk";
 
 const LOOP_MS = 20_000;
 /** Tempos aceitos na entrada manual e no programador (mesmo fora de BOT_INTERVALS). */
@@ -108,6 +109,8 @@ const OCCURRENCE_UPLOAD_MS = 30_000;
  * shortcut: a conta zera se o robô reiniciar, guardar no Worker se passar a reiniciar várias vezes por dia formando memória nova.
  */
 const MAX_NEW_OCCURRENCES_PER_DAY = 10_000;
+/** Fora da classe: trocar de modo recria o robô, e o teto é do dia, não do robô. */
+const uploads = { day: 0, count: 0 };
 /** Combo da memória de padrões na lista de elegibilidade. */
 export const PATTERN_STRATEGY_ID = "pattern_memory";
 
@@ -190,19 +193,27 @@ export class TradingBot {
   private settingsErrorAt = 0;
   private stopRequested = false;
   private uploadAt = 0;
-  private uploadDay = 0;
-  private uploadedToday = 0;
   private uploading = false;
   private patternsReady = false;
   private risk!: RiskState;
   private running = false;
+  /** Entradas em estudo pelas IAs, uma fila por moeda. */
+  private readonly reviews = new Map<string, Promise<void>>();
+  private readonly envSymbols: string[];
+  /** Última lista de moedas aplicada (ou que falhou, até symbolsRetryAt). */
+  private symbolsKey = "";
+  private symbolsBusy = false;
+  private symbolsRetryAt = 0;
   private timer: ReturnType<typeof setTimeout> | null = null;
 
   constructor(
     private readonly cfg: BotConfig,
     private readonly events: EventReporter,
-    private readonly worker: WorkerLink | null = null
+    private readonly worker: WorkerLink | null = null,
+    /** IAs que precisam aprovar cada entrada. Sem nenhuma chave configurada, o robô decide só pelas regras. */
+    private readonly desk: AiDesk | null = null
   ) {
+    this.envSymbols = cfg.symbols;
     this.settingsSource = worker ? new SettingsSource(worker.workerUrl, worker.fetchImpl, worker.token) : null;
     this.controlSource = worker ? new ControlSource(worker.workerUrl, worker.fetchImpl, worker.token) : null;
     const maxDays = cfg.patternHistoryDays + 2;
@@ -341,13 +352,13 @@ export class TradingBot {
     if (!this.worker || this.uploading || Date.now() - this.uploadAt < OCCURRENCE_UPLOAD_MS) return;
     this.uploadAt = Date.now();
     const day = Math.floor(this.uploadAt / 86_400_000);
-    if (day !== this.uploadDay) [this.uploadDay, this.uploadedToday] = [day, 0];
-    if (this.uploadedToday >= MAX_NEW_OCCURRENCES_PER_DAY) return; // o resto segue amanhã; o robô usa a memória local, completa
+    if (day !== uploads.day) [uploads.day, uploads.count] = [day, 0];
+    if (uploads.count >= MAX_NEW_OCCURRENCES_PER_DAY) return; // o resto segue amanhã; o robô usa a memória local, completa
     const batch = this.patterns.drainDone(500);
     if (batch.length === 0) return;
     this.uploading = true;
     try {
-      this.uploadedToday += await uploadOccurrences(this.worker.workerUrl, this.worker.token, batch, this.worker.fetchImpl);
+      uploads.count += await uploadOccurrences(this.worker.workerUrl, this.worker.token, batch, this.worker.fetchImpl);
     } catch {
       this.patterns.requeue(batch); // tenta de novo no próximo ciclo; o banco ignora repetidas
     } finally {
@@ -410,13 +421,76 @@ export class TradingBot {
     // Dados de mercado (produção) usados no pré-sinal: relógio da Binance de produção também.
     if (this.market !== this.trading) await this.market.syncTime().catch(() => undefined);
 
-    const info = await this.trading.exchangeInfo();
-    for (const s of this.cfg.symbols) this.rules.set(s, parseSymbolRules(info as never, s));
-
+    await this.syncSettings(true); // antes de tudo: é o painel que diz quais moedas operar
+    const want = this.wantedSymbols();
+    this.cfg.symbols = await this.loadSymbols(want);
+    this.symbolsKey = want.join();
     await this.refreshEligibility();
-    await this.syncSettings(true);
     await this.bootstrapPatterns();
     this.marketReady = true;
+  }
+
+  /** Moedas escolhidas no painel; sem escolha, as de BOT_SYMBOLS. */
+  private wantedSymbols(): string[] {
+    return this.operation.symbols.length > 0 ? this.operation.symbols : this.envSymbols;
+  }
+
+  /** Lê as regras de cada moeda. A que a Binance não negocia fica de fora, com aviso; sem nenhuma válida, dá erro. */
+  private async loadSymbols(want: string[]): Promise<string[]> {
+    const info = await this.trading.exchangeInfo();
+    const ok: string[] = [];
+    for (const s of want) {
+      try {
+        const rules = parseSymbolRules(info as never, s);
+        if (rules.status !== "TRADING") throw new Error(`${s} não está em negociação (${rules.status}).`);
+        this.rules.set(s, rules);
+        ok.push(s);
+      } catch (err) {
+        this.events.emit(s, "error", "warning", `Moeda fora do robô: ${(err as Error).message}`);
+      }
+    }
+    if (ok.length === 0) throw new Error(`nenhuma destas moedas é negociada na Binance Futures: ${want.join(", ")}.`);
+    return ok;
+  }
+
+  /**
+   * Troca de moedas pelo painel, sem reiniciar. Prepara as novas por fora do ciclo (as posições continuam vigiadas) e só
+   * larga uma moeda quando não há nada aberto nela.
+   */
+  private async syncSymbols(): Promise<void> {
+    const want = this.wantedSymbols();
+    const key = want.join();
+    if (key === this.symbolsKey || this.symbolsBusy || Date.now() < this.symbolsRetryAt) return;
+    this.symbolsBusy = true;
+    try {
+      const next = await this.loadSymbols(want);
+      for (const s of next.filter((x) => !this.cfg.symbols.includes(x))) {
+        this.fundingHistory.set(s, await loadFundingHistory(this.market, s, this.cfg.patternHistoryDays));
+        for (const i of this.cfg.intervals) await this.loadPatternCombo(s, i);
+      }
+      const dropped = this.cfg.symbols.filter((s) => !next.includes(s));
+      const held = dropped.filter((s) => this.positions.has(s) || this.guards.has(s) || this.reviews.has(s));
+      if (held.length > 0) {
+        this.symbolsRetryAt = Date.now() + 60_000;
+        this.events.emit(held[0], "settings_applied", "warning", `Troca de moedas esperando a operação em ${held.join(", ")} terminar.`);
+        return;
+      }
+      if (this.stopRequested) return;
+      this.cfg.symbols = next;
+      this.symbolsKey = key;
+      for (const s of dropped) {
+        this.patterns.forget(s);
+        for (const i of this.cfg.intervals) this.lastCandle.delete(`${s}|${i}`);
+      }
+      this.events.emit(this.primarySymbol, "settings_applied", "info", `Moedas do robô agora: ${next.join(", ")}.`, { symbols: next });
+      this.syncAutoEntry();
+      await this.refreshEligibility();
+    } catch (err) {
+      this.symbolsRetryAt = Date.now() + 5 * 60_000;
+      this.events.emit(this.primarySymbol, "error", "warning", `Não consegui trocar as moedas; sigo com ${this.cfg.symbols.join(", ")}: ${(err as Error).message}`);
+    } finally {
+      this.symbolsBusy = false;
+    }
   }
 
   /**
@@ -471,6 +545,7 @@ export class TradingBot {
       intervals: [...this.cfg.intervals],
       strategies,
       openPositions: this.positions.size,
+      ai: this.desk ? { names: this.desk.providers.map((p) => p.name), used: this.desk.used, max: this.desk.maxPerDay, error: this.desk.lastError } : null,
       positions: [...this.positions.values()].map((p) => ({
         symbol: p.symbol,
         direction: p.direction,
@@ -650,7 +725,7 @@ export class TradingBot {
     const blocked = this.control.stopAll || this.control.disconnect || this.control.halt === "emergency";
     if (blocked) return { ok: false, message: "emergência, conta desconectada ou tudo parado." };
     if (extra.auto === true && this.control.halt === "pause") return { ok: false, message: "robô pausado: use Ligar robô para o programador entrar." };
-    if (!this.cfg.symbols.includes(o.symbol)) return { ok: false, message: `o robô não acompanha ${o.symbol} (BOT_SYMBOLS).` };
+    if (!this.cfg.symbols.includes(o.symbol)) return { ok: false, message: `o robô não acompanha ${o.symbol} (escolha em Moedas, no quadro do robô).` };
     if (!this.cfg.intervals.includes(o.interval) && !MANUAL_INTERVALS.includes(o.interval)) return { ok: false, message: `tempo ${o.interval} não suportado.` };
     if (this.positions.has(o.symbol) || this.guards.has(o.symbol)) return { ok: false, message: `já existe uma posição em ${o.symbol}. Espere fechar.` };
     if (this.positions.size + this.guards.size >= this.limits.maxOpenPositions) return { ok: false, message: "limite de posições abertas atingido." };
@@ -732,7 +807,7 @@ export class TradingBot {
     this.autoCfg = want;
     if (!want) {
       if (wasOn) this.events.emit(this.primarySymbol, "auto_entry", "info", "Programador de entrada DESATIVADO: o robô não entra mais pela seta.", { stage: "disarmed" });
-      else if (req && !this.cfg.symbols.includes(req.symbol)) this.events.emit(req.symbol, "auto_entry", "warning", `Programador: o robô não acompanha ${req.symbol} (BOT_SYMBOLS).`, { stage: "disarmed" });
+      else if (req && !this.cfg.symbols.includes(req.symbol)) this.events.emit(req.symbol, "auto_entry", "warning", `Programador: o robô não acompanha ${req.symbol} (escolha em Moedas, no quadro do robô).`, { stage: "disarmed" });
       return;
     }
     this.events.emit(
@@ -1455,6 +1530,7 @@ export class TradingBot {
       }
       if (now - this.eligibilityAt > ELIGIBILITY_REFRESH_MS) await this.refreshEligibility();
       await this.syncSettings();
+      void this.syncSymbols();
       if (now - this.patternReportAt > PATTERN_REPORT_MS) this.publishPatternReport("Relatório periódico da memória de padrões.");
       void this.uploadPatternOccurrences();
       if (!offline) await this.reconcile();
@@ -1617,26 +1693,76 @@ export class TradingBot {
     }
   }
 
+  /** Motivo para não abrir agora: controle do painel, valor/horário ou limite de risco. */
+  private entryProblem(symbol: string, now: number): string | null {
+    const problem = this.controlBlocksEntries() ?? this.operationBlocks(now);
+    if (problem) return problem;
+    const gate = canOpenPosition(this.risk, this.limits, symbol, now);
+    return gate.ok ? null : gate.reason;
+  }
+
+  /** Sinal das regras: com IA configurada, ela estuda o gráfico e precisa aprovar antes de o robô entrar. */
   private async tryEnter(signal: StrategySignal, now: number): Promise<void> {
     const symbol = signal.symbol;
-    const blocked = this.controlBlocksEntries();
-    if (blocked) {
-      this.events.emit(symbol, "entry_rejected", "info", blocked, { strategyId: signal.strategyId });
+    const problem = this.entryProblem(symbol, now);
+    if (problem) {
+      this.events.emit(symbol, "entry_rejected", "info", problem, { strategyId: signal.strategyId });
       return;
     }
-    const opBlock = this.operationBlocks(now);
-    if (opBlock) {
-      this.events.emit(symbol, "entry_rejected", "info", opBlock, { strategyId: signal.strategyId });
-      return;
-    }
-    const gate = canOpenPosition(this.risk, this.limits, symbol, now);
-    if (!gate.ok) {
-      this.events.emit(symbol, "entry_rejected", "info", gate.reason, { strategyId: signal.strategyId });
-      return;
-    }
+    if (!this.desk?.providers.length) return this.enter(signal, now);
+    // Fora do ciclo: a IA leva segundos, e o acompanhamento das posições e o botão de emergência não podem esperar por ela.
+    const p = (this.reviews.get(symbol) ?? Promise.resolve())
+      .then(() => this.reviewAndEnter(signal, this.desk!))
+      .catch((err: Error) => void this.events.emit(symbol, "error", "warning", `Análise das IAs em ${symbol} falhou, o robô não entrou: ${err.message}`))
+      .finally(() => {
+        if (this.reviews.get(symbol) === p) this.reviews.delete(symbol);
+      });
+    this.reviews.set(symbol, p);
+  }
 
+  private async reviewAndEnter(signal: StrategySignal, desk: AiDesk): Promise<void> {
+    const { symbol, interval } = signal;
+    if (!this.running || this.entryProblem(symbol, Date.now())) return; // outro sinal da fila já entrou, ou bloquearam
+    const candles = this.recentCandles.get(`${symbol}|${interval}`) ?? [];
+    const { approved, opinions, errors } = await desk.review(this.market, signal, candles, await this.fundingRate(symbol));
+    const want = signal.direction === "LONG" ? "COMPRA" : "VENDA";
+    const what = `${want} em ${symbol} (${interval}): ${signal.strategyName}`;
+    this.events.emit(
+      symbol,
+      "ai_read",
+      approved === null ? "warning" : "info",
+      approved ? `IAs aprovaram ${what}.` : approved === false ? `IAs recusaram ${what}.` : `Robô não entrou: nenhuma IA respondeu sobre ${what}${errors.length ? ` — ${errors.join(" · ")}` : ""}.`,
+      {
+        robot: true,
+        approved,
+        opinions,
+        errors,
+        // Só a recusa vai para o catálogo (mede se recusar ajudou); a aprovada é medida pela própria operação.
+        ...(approved === false ? { signal: { ...signal, setupName: signal.strategyName, strategyName: "IA recusou" } } : {}),
+      }
+    );
+    if (!approved) return;
+    while (this.controlBusy) await new Promise((r) => setTimeout(r, 20));
+    this.controlBusy = true;
+    try {
+      if (this.tickInFlight) await this.tickInFlight.catch(() => undefined);
+      if (!this.running) return;
+      const problem = this.entryProblem(symbol, Date.now()); // pode ter mudado enquanto as IAs pensavam
+      if (problem) {
+        this.events.emit(symbol, "entry_rejected", "info", problem, { strategyId: signal.strategyId });
+        return;
+      }
+      this.tickInFlight = this.enter(signal, Date.now(), true); // stop() e a emergência esperam a ordem terminar
+      await this.tickInFlight;
+    } finally {
+      this.controlBusy = false;
+    }
+  }
+
+  private async enter(signal: StrategySignal, now: number, reviewed = false): Promise<void> {
+    const symbol = signal.symbol;
     // Tempo entre a vela fechar na Binance e o robô decidir (o robô só vê a vela depois que ela fecha).
-    latency.add("signal", this.trading.serverNow() - signal.candleCloseTime);
+    if (!reviewed) latency.add("signal", this.trading.serverNow() - signal.candleCloseTime); // com IA, mediria a IA e não o robô
     const rules = this.rules.get(symbol)!;
     const [balance, ref] = await Promise.all([this.executor.balance(), this.executor.referencePrice(symbol)]);
     // Comparação de preço: o sinal foi calculado num preço; se o mercado já andou muito desde então, entrar agora é outra operação.
