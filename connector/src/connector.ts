@@ -42,6 +42,11 @@ if (!INGEST_TOKEN) {
   process.exit(1);
 }
 
+if (!/^https:\/\/|^http:\/\/(localhost|127\.0\.0\.1)([:/]|$)/i.test(WORKER_URL)) {
+  logger.error("WORKER_URL precisa começar com https:// — em http o INGEST_TOKEN viajaria sem criptografia. Encerrando.");
+  process.exit(1);
+}
+
 let ws: WebSocket | null = null;
 /** false = PARAR TUDO: nenhuma conexão com a Binance e nenhum envio de dados ao Worker. */
 let collectorActive = false;

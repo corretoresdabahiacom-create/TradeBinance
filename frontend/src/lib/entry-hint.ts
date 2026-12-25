@@ -1,6 +1,6 @@
 import type { BotEvent } from "../hooks/useBotEvents";
 
-const INTERVAL_MS: Record<string, number> = { "15m": 900_000, "1h": 3_600_000 };
+const INTERVAL_MS: Record<string, number> = { "5m": 300_000, "15m": 900_000, "1h": 3_600_000 };
 
 export interface EntryHint {
   direction: "LONG" | "SHORT";

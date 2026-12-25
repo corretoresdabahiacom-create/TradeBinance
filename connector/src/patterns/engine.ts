@@ -8,6 +8,7 @@ import {
   evaluateGate,
   extendOccurrence,
   openOccurrence,
+  PATTERN_ELIGIBILITY,
   patternEligibility,
   pooledWinRates,
   poolKeyOf,
@@ -19,6 +20,7 @@ import {
   type PatternOccurrence,
   type WalkForwardSummary,
 } from "./memory";
+import { benjaminiHochberg, meanPValue } from "../backtest/multiple-testing";
 import { PROFILE_IDS, type BotSettings, type ProfileId } from "./settings";
 
 /** Ocorrência formada no fechamento de um candle, aguardando o candle de entrada. */
@@ -366,6 +368,17 @@ export class PatternEngine {
         resolved: st.occs.filter((o) => o.done).length,
         profiles,
         topSignatures,
+      });
+    }
+    // Vários pares/tempos testados: reprova a aprovação que o acaso explicaria.
+    for (const id of PROFILE_IDS) {
+      const tested = out.map((r) => r.profiles[id]).filter((p) => p.summary.trades >= PATTERN_ELIGIBILITY.minTrades);
+      const passed = benjaminiHochberg(tested.map((p) => meanPValue(p.summary.expectancyR ?? 0, p.summary.stdR, p.summary.trades)));
+      tested.forEach((p, i) => {
+        if (p.eligible && !passed[i]) {
+          p.eligible = false;
+          p.reason = `Bom isoladamente, mas não resiste à correção por ${tested.length} combinações testadas: pode ser sorte.`;
+        }
       });
     }
     return out;

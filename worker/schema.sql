@@ -156,3 +156,30 @@ CREATE TABLE IF NOT EXISTS manual_orders (
   execute_at INTEGER,
   exit_at INTEGER
 );
+
+-- Programador de entrada pela seta (modo manual, conta demo): ligado/desligado, tempo, valor e opções.
+CREATE TABLE IF NOT EXISTS auto_entry (
+  id INTEGER PRIMARY KEY CHECK (id = 1),
+  json TEXT NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+
+-- Segurança (auditoria 2026-12): tentativas de senha e trilha de auditoria.
+-- Não guardam IP nem senha: a chave é um HMAC do IP.
+CREATE TABLE IF NOT EXISTS auth_failures (
+  key TEXT PRIMARY KEY,
+  fails INTEGER NOT NULL,
+  locked_until INTEGER NOT NULL DEFAULT 0,
+  updated_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS audit_log (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  ts INTEGER NOT NULL,
+  actor TEXT NOT NULL,
+  action TEXT NOT NULL,
+  outcome TEXT NOT NULL,
+  ip_hash TEXT,
+  detail TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_audit_log_ts ON audit_log (ts);

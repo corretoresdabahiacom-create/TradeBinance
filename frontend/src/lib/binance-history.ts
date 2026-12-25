@@ -2,19 +2,19 @@ import { apiRequest } from "./api";
 import { BINANCE_REST, klinesToCandles } from "./binance-live";
 import type { ChartCandle } from "./chart-overlays";
 
-const STEP: Record<string, number> = { "15m": 900_000, "1h": 3_600_000 };
+const STEP: Record<string, number> = { "5m": 300_000, "15m": 900_000, "1h": 3_600_000 };
 
 /**
  * Histórico OFICIAL da Binance (velas fechadas) dos últimos `days` dias, paginando de 1500 em 1500. Tenta direto do
  * navegador; se a Binance não responder aqui, pela ponte do Worker (que só repassa a resposta da Binance).
  */
-export async function fetchHistory(symbol: string, interval: "15m" | "1h", days: number, signal?: AbortSignal): Promise<{ candles: ChartCandle[]; via: "direct" | "worker" }> {
+export async function fetchHistory(symbol: string, interval: "5m" | "15m" | "1h", days: number, signal?: AbortSignal): Promise<{ candles: ChartCandle[]; via: "direct" | "worker" }> {
   const step = STEP[interval];
   const now = Date.now();
   const out: ChartCandle[] = [];
   let via: "direct" | "worker" = "direct";
   let cursor = now - days * 86_400_000;
-  for (let guard = 0; guard < 20 && cursor < now; guard++) {
+  for (let guard = 0; guard < 40 && cursor < now; guard++) {
     let raw: unknown;
     try {
       if (via !== "direct") throw new Error("ponte");

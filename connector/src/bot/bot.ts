@@ -14,7 +14,8 @@ import { SettingsSource, uploadOccurrences } from "../patterns/worker-sync";
 import { DEFAULT_OPERATION, DEFAULT_SETTINGS, insideSchedule, type BotSettings, type OperationSettings } from "../patterns/settings";
 import type { Candle, StrategySignal } from "../signals/types";
 import { logger } from "../logger";
-import { ControlSource, DEFAULT_CONTROL, type ControlState, type ManualOrderRequest } from "./control";
+import { ControlSource, DEFAULT_CONTROL, type AutoEntryRequest, type ControlState, type ManualOrderRequest } from "./control";
+import { AUTO_LATE_MS, decideArrow, decisionLeadMs, EXIT_BEFORE_CLOSE_MS, nextBoundary, previewLeadMs, type ArrowCandidate } from "./auto-entry";
 import { redactConfig, type BotConfig } from "./config";
 import { EventReporter } from "./events";
 import { WorkerPaperAccountStore } from "./paper-account";
@@ -36,6 +37,8 @@ import { earlyTarget, estimateCosts, latency, netEdgeProblem, volPerMinuteFromAt
 import type { OrderPlan } from "./sizing";
 
 const LOOP_MS = 20_000;
+/** Tempos aceitos na entrada manual e no programador (mesmo fora de BOT_INTERVALS). */
+export const MANUAL_INTERVALS = ["5m", "15m", "1h"];
 /** A Binance leva algumas centenas de ms para fechar a vela no REST: o ciclo roda logo depois disso. */
 const CLOSE_GRACE_MS = 1_200;
 /** Painel aberto há pouco (alguém olhando): o robô consulta o painel mais rápido, para a entrada manual sair logo. */
@@ -349,6 +352,7 @@ export class TradingBot {
     }
     if (this.stopRequested) return; // pediram para parar durante a inicialização
     this.scheduleControlPoll();
+    this.syncAutoEntry();
     if (this.cfg.earlyBacktestDays > 0) this.earlyTimer = setTimeout(() => void this.refreshEarly(), EARLY_START_DELAY_MS);
     this.startedAt = Date.now();
     this.running = true;
@@ -451,6 +455,7 @@ export class TradingBot {
     this.manualTimers.clear();
     for (const t of this.exitTimers.values()) clearTimeout(t);
     this.exitTimers.clear();
+    this.clearAutoTimers();
     if (this.tickInFlight) await this.tickInFlight.catch(() => undefined);
   }
 
@@ -485,6 +490,11 @@ export class TradingBot {
   private readonly manualSeen = new Set<string>();
   private readonly manualTimers = new Set<ReturnType<typeof setTimeout>>();
   private readonly exitTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  private autoKey = "";
+  private autoCfg: AutoEntryRequest | null = null;
+  private autoTimer: ReturnType<typeof setTimeout> | null = null;
+  private autoPreviewTimer: ReturnType<typeof setTimeout> | null = null;
+  private autoDoneFor = 0;
 
   /**
    * Ordens MANUAIS do painel (só conta demo): entrar agora, entrar num horário agendado (com saída agendada opcional) ou
@@ -567,15 +577,16 @@ export class TradingBot {
     this.exitTimers.delete(symbol);
   }
 
-  private async runManualOrder(o: ManualOrderRequest): Promise<{ ok: boolean; message: string }> {
+  private async runManualOrder(o: ManualOrderRequest, extra: Record<string, unknown> = {}): Promise<{ ok: boolean; message: string }> {
     const due = o.executeAt ?? o.createdAt;
     if (Date.now() - due > 120_000) return { ok: false, message: `pedido antigo (mais de 2 minutos ${o.executeAt ? "depois do horário agendado" : ""}): nada foi executado.` };
     if (this.cfg.mode !== "paper") return { ok: false, message: "entrada manual só existe no modo Paper." };
     if (!this.accountReady) return { ok: false, message: "a conta demo ainda não está ligada. Tente de novo em instantes." };
     const blocked = this.control.stopAll || this.control.disconnect || this.control.halt === "emergency";
     if (blocked) return { ok: false, message: "emergência, conta desconectada ou tudo parado." };
+    if (extra.auto === true && this.control.halt === "pause") return { ok: false, message: "robô pausado: use Iniciar robô (Liberar) para o programador entrar." };
     if (!this.cfg.symbols.includes(o.symbol)) return { ok: false, message: `o robô não acompanha ${o.symbol} (BOT_SYMBOLS).` };
-    if (!this.cfg.intervals.includes(o.interval)) return { ok: false, message: `o robô não acompanha o tempo ${o.interval} (BOT_INTERVALS).` };
+    if (!this.cfg.intervals.includes(o.interval) && !MANUAL_INTERVALS.includes(o.interval)) return { ok: false, message: `tempo ${o.interval} não suportado.` };
     if (this.positions.has(o.symbol) || this.guards.has(o.symbol)) return { ok: false, message: `já existe uma posição em ${o.symbol}. Espere fechar.` };
     if (this.positions.size + this.guards.size >= this.cfg.maxOpenPositions) return { ok: false, message: "limite de posições abertas atingido." };
     const rules = this.rules.get(o.symbol);
@@ -620,6 +631,7 @@ export class TradingBot {
       reasons: signal.reasons,
       manual: true,
       costs: { ...costs, ref },
+      ...extra,
     });
     if (o.exitAt !== null && o.exitAt > Date.now()) this.scheduleExit(o.symbol, o.exitAt, outcome.position.openedAt);
     const tookMs = Date.now() - due;
@@ -631,6 +643,186 @@ export class TradingBot {
         `${o.executeAt ? "horário→execução" : "pedido→execução"} ${(tookMs / 1000).toFixed(1)} s` +
         `${o.exitAt ? ` · saída agendada ${new Date(o.exitAt).toLocaleTimeString("pt-BR", { timeZone: "America/Sao_Paulo", hour: "2-digit", minute: "2-digit" })}` : ""}`,
     };
+  }
+
+  // ── Programador de entrada pela seta ─────────────────────────────────────
+
+  private clearAutoTimers(): void {
+    if (this.autoTimer) clearTimeout(this.autoTimer);
+    if (this.autoPreviewTimer) clearTimeout(this.autoPreviewTimer);
+    this.autoTimer = null;
+    this.autoPreviewTimer = null;
+  }
+
+  /** Liga, troca ou desliga o programador conforme o painel (lido junto com o controle). */
+  private syncAutoEntry(): void {
+    const req = this.controlSource?.autoEntry ?? null;
+    if (!this.marketReady && !this.stopped) return; // relógio da Binance ainda não sincronizado: agenda depois
+    const want = req && this.cfg.mode === "paper" && !this.stopped && !this.stopRequested && this.cfg.symbols.includes(req.symbol) ? req : null;
+    const key = want ? JSON.stringify(want) : "";
+    if (key === this.autoKey) return;
+    const wasOn = this.autoCfg !== null;
+    this.clearAutoTimers();
+    this.autoKey = key;
+    this.autoCfg = want;
+    if (!want) {
+      if (wasOn) this.events.emit(this.primarySymbol, "auto_entry", "info", "Programador de entrada DESATIVADO: o robô não entra mais pela seta.", { stage: "disarmed" });
+      else if (req && !this.cfg.symbols.includes(req.symbol)) this.events.emit(req.symbol, "auto_entry", "warning", `Programador: o robô não acompanha ${req.symbol} (BOT_SYMBOLS).`, { stage: "disarmed" });
+      return;
+    }
+    this.events.emit(
+      want.symbol,
+      "auto_entry",
+      "info",
+      `Programador de entrada ATIVADO: a cada vela de ${want.interval}, no fim da contagem, entra pela seta se a análise autorizar (${want.valueUsd.toFixed(2)} USDT${want.exitAtClose ? ", sai no fim da vela" : ""}).`,
+      { stage: "armed", config: want }
+    );
+    this.scheduleAuto();
+  }
+
+  /** Agenda a próxima decisão para o último instante da vela atual (relógio da Binance). */
+  private scheduleAuto(): void {
+    const cfg = this.autoCfg;
+    if (!cfg || this.stopRequested) return;
+    const ms = INTERVAL_MS[cfg.interval];
+    const serverNow = this.market.serverNow();
+    const lead = decisionLeadMs(latency.p95("rest", 300));
+    let boundary = nextBoundary(serverNow, ms);
+    while (boundary - lead - serverNow < 200 || boundary <= this.autoDoneFor) boundary += ms;
+    const key = this.autoKey;
+    this.autoTimer = setTimeout(() => void this.runAuto(key, boundary), boundary - lead - serverNow);
+    const previewAt = boundary - previewLeadMs(ms);
+    if (previewAt - serverNow > 500) this.autoPreviewTimer = setTimeout(() => void this.previewAuto(key, boundary), previewAt - serverNow);
+  }
+
+  /** Vela que está terminando (tratada como fechada com o preço deste instante) + as anteriores, e as setas das estratégias. */
+  private async readArrows(cfg: AutoEntryRequest, boundary: number): Promise<{ candidates: ArrowCandidate[]; price: number | null; problem: string | null }> {
+    const ms = INTERVAL_MS[cfg.interval];
+    const raw = await this.market.klines(cfg.symbol, cfg.interval, 120);
+    const candles = raw.filter((c) => c.openTime < boundary);
+    const last = candles[candles.length - 1];
+    if (!last || last.openTime !== boundary - ms) return { candidates: [], price: null, problem: "a vela atual não veio da Binance a tempo" };
+    const fundingRate = await this.fundingRate(cfg.symbol);
+    const enabled = new Set(this.activeStrategies().map((s) => s.id as string));
+    const candidates: ArrowCandidate[] = [];
+    for (const strategyId of this.cfg.strategies) {
+      if (!enabled.has(strategyId)) continue;
+      const strategy = strategyById(strategyId)!;
+      const signal = strategy.detect(candles.slice(-strategy.lookback), { symbol: cfg.symbol, interval: cfg.interval, fundingRate });
+      if (!signal) continue;
+      candidates.push({
+        strategyId,
+        strategyName: signal.strategyName,
+        direction: signal.direction,
+        approved: this.eligible.has(comboKey(cfg.symbol, cfg.interval, strategyId)),
+        reason: signal.reasons[0] ?? null,
+      });
+    }
+    return { candidates, price: last.close, problem: null };
+  }
+
+  /** Prévia (~20 s antes): mostra no painel para onde a seta aponta agora. A decisão vale só no último instante. */
+  private async previewAuto(key: string, boundary: number): Promise<void> {
+    const cfg = this.autoCfg;
+    if (!cfg || key !== this.autoKey || this.stopped) return;
+    try {
+      const { candidates, price, problem } = await this.readArrows(cfg, boundary);
+      if (problem) return;
+      const d = decideArrow(candidates, cfg.requireApproved);
+      const arrow = d.direction === "LONG" ? "▲ COMPRA" : d.direction === "SHORT" ? "▼ VENDA" : "sem seta";
+      this.events.emit(cfg.symbol, "auto_entry", "info", `Prévia da seta (${cfg.interval}): ${arrow}. Decisão final no último instante da vela.`, {
+        stage: "preview",
+        interval: cfg.interval,
+        entryAt: boundary,
+        direction: d.direction,
+        authorized: d.authorized,
+        reason: d.reason,
+        price,
+        candidates,
+      });
+    } catch {
+      /* prévia é só informativa */
+    }
+  }
+
+  /** Fim da contagem: decide com o preço do último instante e, se autorizado, entra pela seta na abertura da vela seguinte. */
+  private async runAuto(key: string, boundary: number): Promise<void> {
+    const cfg = this.autoCfg;
+    if (!cfg || key !== this.autoKey) return;
+    this.autoDoneFor = boundary;
+    const ms = INTERVAL_MS[cfg.interval];
+    const base = { stage: "decision", interval: cfg.interval, entryAt: boundary, candleOpenTime: boundary - ms };
+    const report = (entered: boolean, message: string, data: Record<string, unknown>) =>
+      this.events.emit(cfg.symbol, "auto_entry", "info", message, { ...base, entered, ...data });
+    try {
+      const pre = this.stopped
+        ? "tudo parado"
+        : this.controlBlocksEntries() ?? (!this.accountReady ? "a conta demo ainda não está ligada" : this.positions.has(cfg.symbol) || this.guards.has(cfg.symbol) ? `já existe uma posição em ${cfg.symbol}` : null);
+      if (pre) {
+        report(false, `Programador (${cfg.interval}): não entrou — ${pre.replace(/\.$/, "")}.`, { direction: null, authorized: false, reason: pre });
+        return;
+      }
+      const { candidates, price, problem } = await this.readArrows(cfg, boundary);
+      const offsetMs = this.market.serverNow() - boundary; // negativo = decidiu antes do fechamento
+      if (problem) {
+        report(false, `Programador (${cfg.interval}): não entrou — ${problem}.`, { direction: null, authorized: false, reason: problem, offsetMs });
+        return;
+      }
+      const d = decideArrow(candidates, cfg.requireApproved);
+      if (offsetMs > AUTO_LATE_MS) {
+        const why = `análise terminou ${offsetMs} ms depois do fim da vela (Binance lenta): não é mais o último instante.`;
+        report(false, `Programador (${cfg.interval}): não entrou — ${why}`, { direction: d.direction, authorized: false, reason: why, offsetMs, price, candidates });
+        return;
+      }
+      if (!d.authorized) {
+        report(false, `Programador (${cfg.interval}): ${d.reason}`, { direction: d.direction, authorized: false, reason: d.reason, offsetMs, price, candidates });
+        return;
+      }
+      // Autorizado: entra quando a contagem termina (abertura da vela seguinte).
+      const wait = boundary - this.market.serverNow();
+      if (wait > 0) await new Promise((r) => setTimeout(r, wait));
+      if (key !== this.autoKey) {
+        report(false, "Programador desativado durante a contagem: não entrou.", { direction: d.direction, authorized: false, reason: "desativado", offsetMs, price, candidates });
+        return;
+      }
+      const order: ManualOrderRequest = {
+        id: `auto-${boundary}`,
+        symbol: cfg.symbol,
+        direction: d.direction,
+        valueUsd: cfg.valueUsd,
+        interval: cfg.interval,
+        createdAt: Date.now(),
+        refPrice: price,
+        maxSlippagePct: cfg.maxSlippagePct,
+        action: "open",
+        executeAt: boundary,
+        exitAt: cfg.exitAtClose ? boundary + ms - EXIT_BEFORE_CLOSE_MS : null,
+      };
+      while (this.controlBusy) await new Promise((r) => setTimeout(r, 20));
+      this.controlBusy = true;
+      let r: { ok: boolean; message: string };
+      try {
+        if (this.tickInFlight) await this.tickInFlight.catch(() => undefined);
+        r = await this.runManualOrder(order, { auto: true, strategyId: d.chosen.strategyId });
+      } catch (err) {
+        r = { ok: false, message: (err as Error).message };
+      } finally {
+        this.controlBusy = false;
+      }
+      report(r.ok, `Programador (${cfg.interval}): ${r.ok ? "ENTROU" : "autorizado, mas não entrou"} ${d.direction === "LONG" ? "▲ COMPRA" : "▼ VENDA"} — ${r.message}`, {
+        direction: d.direction,
+        authorized: true,
+        reason: d.reason,
+        result: r.message,
+        offsetMs,
+        price,
+        candidates,
+      });
+    } catch (err) {
+      report(false, `Programador (${cfg.interval}): erro na análise — ${(err as Error).message}`, { direction: null, authorized: false, reason: (err as Error).message });
+    } finally {
+      if (key === this.autoKey) this.scheduleAuto();
+    }
   }
 
   private async postManualResult(id: string, r: { ok: boolean; message: string }): Promise<void> {
@@ -722,7 +914,8 @@ export class TradingBot {
   private nextTickDelay(): number {
     const now = this.market.serverNow();
     let next = LOOP_MS;
-    for (const i of this.cfg.intervals) {
+    const extra = [...this.positions.values()].map((p) => p.interval).filter((i) => !this.cfg.intervals.includes(i));
+    for (const i of [...this.cfg.intervals, ...new Set(extra)]) {
       const ms = INTERVAL_MS[i];
       if (!ms) continue;
       const barOpen = Math.floor(now / ms) * ms;
@@ -752,6 +945,7 @@ export class TradingBot {
       this.events.emit(this.primarySymbol, "error", "warning", `Não foi possível ler o controle do aplicativo (${errors.join("; ")}). O robô mantém o último estado: ${this.control.halt}.`);
     }
     if (this.cfg.mode === "paper" && !this.stopped) await this.handleManualOrders();
+    this.syncAutoEntry();
     if (!changed) return;
     this.controlBusy = true;
     try {
@@ -1204,6 +1398,17 @@ export class TradingBot {
           } catch (err) {
             this.events.emit(symbol, "error", "warning", `Erro no pré-sinal ${symbol} ${interval}: ${(err as Error).message}`);
           }
+        }
+      }
+      // Posição manual/do programador num tempo fora de BOT_INTERVALS (ex.: 5m): também é acompanhada (stop/alvo/tempo).
+      for (const pos of [...this.positions.values()]) {
+        if (this.cfg.intervals.includes(pos.interval)) continue;
+        try {
+          const candles = closedCandlesOnly(await this.trading.klines(pos.symbol, pos.interval, 120), this.trading.serverNow() - 1000);
+          this.recentCandles.set(`${pos.symbol}|${pos.interval}`, candles.slice(-60));
+          await this.managePosition(pos, candles, now);
+        } catch (err) {
+          this.events.emit(pos.symbol, "error", "warning", `Erro acompanhando ${pos.symbol} ${pos.interval}: ${(err as Error).message}`);
         }
       }
     } catch (err) {

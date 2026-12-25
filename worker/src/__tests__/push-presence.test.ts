@@ -6,7 +6,7 @@ const env = { INGEST_TOKEN: "ingest-secreto", ADMIN_TOKEN: "admin-secreto", READ
 let n = 0;
 const req = (path: string, init: RequestInit = {}, token = "leitura") =>
   new Request(`https://w.test${path}`, { ...init, headers: { "CF-Connecting-IP": `10.9.0.${++n}`, Authorization: `Bearer ${token}`, ...(init.headers ?? {}) } });
-const sub = { endpoint: "https://push.example/abc", keys: { p256dh: "P", auth: "A" } };
+const sub = { endpoint: "https://fcm.googleapis.com/fcm/send/abc", keys: { p256dh: "P", auth: "A" } };
 
 describe("presença do aplicativo", () => {
   it("o painel avisa que está aberto e o robô lê a hora em /api/bot/control", async () => {

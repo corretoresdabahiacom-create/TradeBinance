@@ -18,3 +18,6 @@ ADMIN_TOKEN=troque-por-outro-valor-aleatorio-longo
 # READ_TOKEN=troque-por-um-terceiro-valor
 
 # Banco local de teste (uma vez): npx wrangler d1 execute trade-binance-db --local --file=./schema.sql
+
+# Opcional: outras origens permitidas no CORS (lista separada por virgula). Padrao: tradebinance.pages.dev, *.tradebinance.pages.dev e localhost.
+# ALLOWED_ORIGINS=https://meudominio.com

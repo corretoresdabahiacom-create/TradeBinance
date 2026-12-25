@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useLiveCandles, type LiveSource } from "../hooks/useLiveCandles";
 import type { BotEvent } from "../hooks/useBotEvents";
-import { buildOverlays, INTERVAL_MS, type ChartCandle } from "../lib/chart-overlays";
+import { buildOverlays, CHART_INTERVALS, INTERVAL_MS, type ChartCandle, type ChartInterval } from "../lib/chart-overlays";
 import { fmtNum } from "../lib/format";
 import { LatencyPanel } from "./LatencyPanel";
 import type { BotStatusRow } from "../types/bot-control";
@@ -33,9 +33,24 @@ export function CandleChart({
   events: BotEvent[] | null;
   bots?: BotStatusRow[];
   /** Conteúdo colado logo abaixo das velas (barra de Comprar/Vender), recebe o tempo gráfico atual. */
-  below?: (interval: "15m" | "1h") => React.ReactNode;
+  below?: (interval: "5m" | "15m" | "1h") => React.ReactNode;
 }) {
-  const [interval, setInterval_] = useState<"15m" | "1h">("15m");
+  const [interval, setIntervalRaw] = useState<ChartInterval>(() => {
+    try {
+      const v = localStorage.getItem("tb-chart-interval");
+      return (CHART_INTERVALS as readonly string[]).includes(v ?? "") ? (v as ChartInterval) : "15m";
+    } catch {
+      return "15m";
+    }
+  });
+  const setInterval_ = (i: ChartInterval) => {
+    setIntervalRaw(i);
+    try {
+      localStorage.setItem("tb-chart-interval", i);
+    } catch {
+      /* sem armazenamento: só não lembra a escolha */
+    }
+  };
   const [hover, setHover] = useState<number | null>(null);
   const { candles: allCandles, error, updatedAt, source, restPath, stats, book } = useLiveCandles(symbol, interval);
   // Desenho na largura REAL do aparelho (no celular o gráfico fica alto e legível, com menos velas).
@@ -92,7 +107,7 @@ export function CandleChart({
   const head = (
     <div style={{ display: "flex", justifyContent: "space-between", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
       <strong style={{ fontSize: 13, display: "inline-flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
-        Gráfico {symbol} · velas de {interval === "15m" ? "15 minutos" : "1 hora"}
+        Gráfico {symbol} · velas de {interval === "5m" ? "5 minutos" : interval === "15m" ? "15 minutos" : "1 hora"}
         <span
           className="badge"
           title={`Velas oficiais da Binance Futures (fapi.binance.com${restPath === "worker" ? ", histórico pela ponte do Worker" : ""}).`}
@@ -103,7 +118,7 @@ export function CandleChart({
         </span>
       </strong>
       <div role="group" aria-label="Tempo gráfico" style={{ display: "flex", gap: 6 }}>
-        {(["15m", "1h"] as const).map((i) => (
+        {CHART_INTERVALS.map((i) => (
           <button key={i} type="button" className="chip-toggle" aria-pressed={interval === i} onClick={() => setInterval_(i)}>
             {i}
           </button>

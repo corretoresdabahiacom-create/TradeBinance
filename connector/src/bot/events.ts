@@ -7,6 +7,7 @@ export type BotEventType =
   | "eligibility_report"
   | "signal"
   | "pre_signal"
+  | "auto_entry"
   | "early_report"
   | "entry_rejected"
   | "position_opened"

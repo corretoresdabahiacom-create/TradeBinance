@@ -48,9 +48,18 @@ export function buildUrl(path: string, params: Record<string, string | number | 
 
 // ── Senha de leitura (opcional; só se o Worker tiver READ_TOKEN) ──────────
 
+/**
+ * A senha de leitura fica só na sessão da aba (sessionStorage): fechar o navegador apaga. Antes ia para o localStorage,
+ * que persiste em disco e é legível por qualquer script da página — a cópia antiga é apagada aqui.
+ */
 export function getReadToken(): string {
   try {
-    return localStorage.getItem(READ_TOKEN_KEY) ?? "";
+    localStorage.removeItem(READ_TOKEN_KEY);
+  } catch {
+    /* sem armazenamento */
+  }
+  try {
+    return sessionStorage.getItem(READ_TOKEN_KEY) ?? "";
   } catch {
     return "";
   }
@@ -58,8 +67,9 @@ export function getReadToken(): string {
 
 export function setReadToken(token: string): void {
   try {
-    if (token) localStorage.setItem(READ_TOKEN_KEY, token);
-    else localStorage.removeItem(READ_TOKEN_KEY);
+    localStorage.removeItem(READ_TOKEN_KEY);
+    if (token) sessionStorage.setItem(READ_TOKEN_KEY, token);
+    else sessionStorage.removeItem(READ_TOKEN_KEY);
   } catch {
     /* navegador sem armazenamento: vale só nesta sessão */
   }

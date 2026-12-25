@@ -42,7 +42,12 @@ export interface Overlays {
   zoneNote: string | null;
 }
 
-export const INTERVAL_MS: Record<string, number> = { "15m": 900_000, "1h": 3_600_000 };
+export const INTERVAL_MS: Record<string, number> = { "5m": 300_000, "15m": 900_000, "1h": 3_600_000 };
+
+/** Tempos gráficos do painel. */
+export const CHART_INTERVALS = ["5m", "15m", "1h"] as const;
+export type ChartInterval = (typeof CHART_INTERVALS)[number];
+export const intervalLabel = (i: string) => (i === "5m" ? "5 min" : i === "1h" ? "1 hora" : "15 min");
 
 const num = (v: unknown): number | null => {
   const n = typeof v === "string" ? Number(v) : v;

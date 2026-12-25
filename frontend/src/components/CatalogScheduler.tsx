@@ -2,14 +2,15 @@ import { useMemo, useState } from "react";
 import { apiRequest, errorText } from "../lib/api";
 import { usePolling } from "../hooks/usePolling";
 import { fetchHistory } from "../lib/binance-history";
-import { buildList, catalogSlots, DEFAULT_CATALOG, fmtBrt, parseList, type SlotStat } from "../lib/time-catalog";
+import { buildList, catalogHoldout, catalogSlots, DEFAULT_CATALOG, fmtBrt, parseList, type SlotStat } from "../lib/time-catalog";
 import { useAdminSession } from "../lib/admin-session";
 import type { ControlState } from "../types/bot-control";
+import { CHART_INTERVALS, INTERVAL_MS, intervalLabel } from "../lib/chart-overlays";
 
 interface Scheduled {
   id: string;
   direction: "LONG" | "SHORT";
-  interval: "15m" | "1h";
+  interval: "5m" | "15m" | "1h";
   valueUsd: number;
   executeAt: number | null;
   exitAt: number | null;
@@ -28,7 +29,7 @@ function nowBrtHHMM(): string {
 }
 
 /**
- * ROBÔ MANUAL — catalogar horários e agendar operações (conta demo, BTC/USDT, 15 min ou 1 h).
+ * ROBÔ MANUAL — catalogar horários e agendar operações (conta demo, BTC/USDT, 5 min, 15 min ou 1 h).
  *  1. Catalogar: velas reais da Binance dos últimos N dias, por horário (entrar na abertura, sair no fechamento, com custos).
  *  2. Gerar a lista do período (data + horário de início/fim) e COPIAR.
  *  3. COLAR (essa lista ou outra no formato de lista de sinais) e AGENDAR: o robô entra no horário e sai no fim da vela.
@@ -36,7 +37,7 @@ function nowBrtHHMM(): string {
 export function CatalogScheduler({ symbol, control, editable }: { symbol: string; control: ControlState | null; editable: boolean }) {
   const admin = useAdminSession();
   // ── catalogador ──
-  const [tf, setTf] = useState<"15m" | "1h">("15m");
+  const [tf, setTf] = useState<"5m" | "15m" | "1h">("15m");
   const [days, setDays] = useState(30);
   const [minWin, setMinWin] = useState(String(DEFAULT_CATALOG.minWinPct));
   const [minN, setMinN] = useState(String(DEFAULT_CATALOG.minSamples));
@@ -48,6 +49,8 @@ export function CatalogScheduler({ symbol, control, editable }: { symbol: string
   const [to, setTo] = useState("23:59");
   const [copied, setCopied] = useState(false);
   const [showAll, setShowAll] = useState(false);
+  const [onlyRobust, setOnlyRobust] = useState(false);
+  const [holdout, setHoldout] = useState<ReturnType<typeof catalogHoldout>>(null);
   // ── agendador ──
   const [text, setText] = useState("");
   const [value, setValue] = useState("0");
@@ -56,7 +59,7 @@ export function CatalogScheduler({ symbol, control, editable }: { symbol: string
   const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
   const orders = usePolling((signal) => apiRequest<{ scheduled?: Scheduled[] }>("/api/bot/paper-orders", { signal }), 15_000, []);
 
-  const list = useMemo(() => (stats ? buildList(stats, { date, from, to, interval: tf, symbol }) : []), [stats, date, from, to, tf, symbol]);
+  const list = useMemo(() => (stats ? buildList(stats, { date, from, to, interval: tf, symbol, onlyRobust }) : []), [stats, date, from, to, tf, symbol, onlyRobust]);
   const parsed = useMemo(() => parseList(text, { interval: tf, symbol }, Date.now()), [text, tf, symbol]);
   const amount = Number(value.replace(",", "."));
   const paper = (control?.mode ?? "paper") === "paper";
@@ -66,10 +69,12 @@ export function CatalogScheduler({ symbol, control, editable }: { symbol: string
     setCatInfo(null);
     try {
       const { candles, via } = await fetchHistory(symbol, tf, days);
-      const s = catalogSlots(candles, { minWinPct: Number(minWin) || DEFAULT_CATALOG.minWinPct, minSamples: Number(minN) || DEFAULT_CATALOG.minSamples, costPct: DEFAULT_CATALOG.costPct });
+      const params = { minWinPct: Number(minWin) || DEFAULT_CATALOG.minWinPct, minSamples: Number(minN) || DEFAULT_CATALOG.minSamples, costPct: DEFAULT_CATALOG.costPct };
+      const s = catalogSlots(candles, params);
       setStats(s);
+      setHoldout(catalogHoldout(candles, params));
       const approved = s.filter((x) => x.direction).length;
-      setCatInfo(`${candles.length} velas reais de ${tf} (${days} dias, ${via === "direct" ? "direto da Binance" : "Binance via Worker"}) · ${approved} de ${s.length} horários aprovados.`);
+      setCatInfo(`${candles.length} velas reais de ${tf} (${days} dias, ${via === "direct" ? "direto da Binance" : "Binance via Worker"}) · ${approved} de ${s.length} horários passaram nos filtros; ${s.filter((x) => x.robust).length} resistem ao teste de sorte.`);
     } catch (err) {
       setCatInfo(`Não consegui baixar as velas da Binance: ${errorText(err)}`);
     } finally {
@@ -101,7 +106,7 @@ export function CatalogScheduler({ symbol, control, editable }: { symbol: string
           valueUsd: amount,
           maxSlippagePct: 0.15,
           executeAt: o.executeAt,
-          exitAt: exitAtClose ? o.executeAt + (o.interval === "15m" ? 900_000 : 3_600_000) - 2_000 : null,
+          exitAt: exitAtClose ? o.executeAt + INTERVAL_MS[o.interval] - 2_000 : null,
         })),
       };
       const r = await apiRequest<{ created: number }>("/api/bot/paper-orders/batch", { method: "POST", token: admin.token, body });
@@ -144,9 +149,9 @@ export function CatalogScheduler({ symbol, control, editable }: { symbol: string
         <section style={{ display: "flex", flexDirection: "column", gap: 8 }}>
           <h3 style={{ fontSize: 13, margin: 0 }}>1 · Catalogar horários</h3>
           <div style={{ display: "flex", gap: 6, flexWrap: "wrap", alignItems: "flex-end" }}>
-            {(["15m", "1h"] as const).map((i) => (
+            {CHART_INTERVALS.map((i) => (
               <button key={i} type="button" className="chip-toggle" aria-pressed={tf === i} onClick={() => setTf(i)}>
-                {i === "15m" ? "15 min" : "1 hora"}
+                {intervalLabel(i)}
               </button>
             ))}
             <label style={{ display: "flex", flexDirection: "column", gap: 2, fontSize: 12 }}>
@@ -174,6 +179,21 @@ export function CatalogScheduler({ symbol, control, editable }: { symbol: string
           {catInfo && <div style={{ fontSize: 12, color: "var(--text-muted)" }}>{catInfo}</div>}
           {stats && (
             <>
+              <div style={{ fontSize: 12, border: "1px solid var(--border)", borderRadius: "var(--radius)", padding: 8 }}>
+                <strong>Seguir a lista teria funcionado?</strong>{" "}
+                {holdout ? (
+                  <>
+                    Horários escolhidos nos primeiros 60% dos dias ({holdout.slots}) e medidos nos 40% seguintes: {holdout.n} operações, {holdout.winPct.toFixed(0)}% de acerto,{" "}
+                    <strong style={{ color: holdout.avgNetPct > 0 ? "var(--bullish)" : "var(--bearish)" }}>
+                      {holdout.avgNetPct >= 0 ? "+" : ""}
+                      {holdout.avgNetPct.toFixed(3)}% por operação
+                    </strong>{" "}
+                    já com custos.
+                  </>
+                ) : (
+                  "Nenhum horário passou nos primeiros 60% dos dias, então não há o que medir. Use mais dias."
+                )}
+              </div>
               <div style={{ display: "flex", gap: 6, flexWrap: "wrap", alignItems: "flex-end" }}>
                 <label style={{ display: "flex", flexDirection: "column", gap: 2, fontSize: 12 }}>
                   Data (Brasília)
@@ -197,6 +217,9 @@ export function CatalogScheduler({ symbol, control, editable }: { symbol: string
               <label style={{ display: "flex", gap: 6, alignItems: "center", fontSize: 12 }}>
                 <input type="checkbox" checked={showAll} onChange={(e) => setShowAll(e.target.checked)} /> mostrar todos os horários (não só os aprovados)
               </label>
+              <label style={{ display: "flex", gap: 6, alignItems: "center", fontSize: 12 }}>
+                <input type="checkbox" checked={onlyRobust} onChange={(e) => setOnlyRobust(e.target.checked)} /> na lista, só os que resistem ao teste de sorte
+              </label>
               <div style={{ maxHeight: 220, overflow: "auto", border: "1px solid var(--border)", borderRadius: "var(--radius)" }}>
                 <table style={{ width: "100%", borderCollapse: "collapse" }}>
                   <thead>
@@ -206,12 +229,13 @@ export function CatalogScheduler({ symbol, control, editable }: { symbol: string
                       <th style={th}>Compra: acerto · média</th>
                       <th style={th}>Venda: acerto · média</th>
                       <th style={th}>Lista</th>
+                      <th style={th}>Sorte?</th>
                     </tr>
                   </thead>
                   <tbody>
                     {stats.filter((s) => showAll || s.direction).length === 0 && (
                       <tr>
-                        <td style={td} colSpan={5}>
+                        <td style={td} colSpan={6}>
                           Nenhum horário passou nos filtros. Diminua o acerto mínimo ou aumente os dias — ou aceite que não há padrão por horário.
                         </td>
                       </tr>
@@ -231,14 +255,15 @@ export function CatalogScheduler({ symbol, control, editable }: { symbol: string
                         <td style={{ ...td, fontWeight: 600, color: s.direction === "LONG" ? "var(--bullish)" : s.direction === "SHORT" ? "var(--bearish)" : "var(--text-muted)" }}>
                           {s.direction === "LONG" ? "▲ COMPRA" : s.direction === "SHORT" ? "▼ VENDA" : "—"}
                         </td>
+                        <td style={td}>{s.robust ? "resiste" : s.direction ? "talvez" : "—"}</td>
                       </tr>
                     ))}
                   </tbody>
                 </table>
               </div>
               <div style={{ fontSize: 11, color: "var(--text-muted)" }}>
-                Operação medida: entrar na abertura da vela e sair no fechamento, já descontando 0,14% de taxas + slippage. Estatística do passado: com
-                muitos horários testados, alguns passam por acaso — prefira amostras grandes e confira no Paper antes.
+                Operação medida: entrar na abertura da vela e sair no fechamento, já descontando 0,14% de taxas + slippage. Com muitos horários
+                testados, alguns passam por acaso; o teste de sorte (Benjamini-Hochberg, 10%) desconta isso. Estatística do passado não garante resultado.
               </div>
             </>
           )}

@@ -212,7 +212,7 @@ describe("rotas do Worker", () => {
     const r = await worker.fetch(req("/api/bot/settings", { method: "OPTIONS" }), env);
     expect(r.status).toBe(204);
     expect(r.headers.get("Access-Control-Allow-Headers")).toMatch(/Authorization/);
-    expect(r.headers.get("Access-Control-Max-Age")).toBe("86400");
+    expect(r.headers.get("Access-Control-Max-Age")).toBe("600");
   });
 });
 

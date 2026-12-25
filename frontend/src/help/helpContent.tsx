@@ -475,6 +475,14 @@ export const HELP_SECTIONS: Array<HelpSection & { group: (typeof HELP_GROUPS)[nu
         <p>
           Ao iniciar e a cada 24h, o robô testa cada estratégia no histórico. Só opera combinações aprovadas na parte final do período (validação): ≥ 30
           operações, profit factor ≥ 1,10, resultado positivo nas duas metades e limite inferior de confiança acima de zero.
+          Por fim, desconta a sorte de testar muitas combinações (correção de Benjamini-Hochberg, 10%): uma combinação boa isoladamente pode ser reprovada
+          aqui. Por isso é normal, e honesto, haver períodos com nenhuma aprovada.
+        </p>
+        <h4>Medir o que cada sinal teria dado (teste em frente)</h4>
+        <p>
+          Em “Sinais catalogados no período”, o botão <Btn>Medir o que cada sinal teria dado</Btn> usa velas reais da Binance para calcular o resultado de
+          todos os sinais registrados, inclusive os que o robô não operou. Serve para ver se uma estratégia funciona daqui para a frente e se a reprovação no
+          backtest está ajudando. Conclua só com 300 operações encerradas por estratégia; antes disso o painel mostra “cedo demais”.
         </p>
         <Table
           head={["Coluna", "O que significa"]}
@@ -793,7 +801,7 @@ export const HELP_SECTIONS: Array<HelpSection & { group: (typeof HELP_GROUPS)[nu
           robô não opera e a faixa é só informativa. Não é recomendação.
         </p>
         <p>
-          <strong>Entrada manual (só Paper):</strong> escolha Comprar ou Vender, o tempo (15 min ou 1 hora), o valor da posição em USDT e informe a
+          <strong>Entrada manual (só Paper):</strong> escolha Comprar ou Vender, o tempo (5 min, 15 min ou 1 hora), o valor da posição em USDT e informe a
           senha de administrador. O robô executa na conta demo com o livro de ofertas, taxas e funding reais e responde na lista abaixo do formulário.
           Stop = 1,5× ATR do tempo escolhido; alvo = 2× o risco; a posição fecha por stop, alvo ou tempo máximo. Funciona com o robô pausado; é
           recusada em emergência, conta desconectada ou PARAR TUDO. Um pedido que o robô não atender em 2 minutos expira e nada é executado. Nunca
@@ -822,7 +830,7 @@ export const HELP_SECTIONS: Array<HelpSection & { group: (typeof HELP_GROUPS)[nu
           Os botões ficam logo abaixo do gráfico e funcionam com <strong>1 clique</strong> depois de <strong>🔒 Destravar (30 min)</strong>: a senha
           de administrador é conferida uma vez e fica só na memória da aba. Passados 30 minutos o painel trava sozinho; destrave de novo quando
           quiser (ou “Travar agora”). O valor da posição começa em <strong>0</strong> — informe o valor antes de operar. Quando há pré-sinal ou
-          sinal, o botão correspondente fica destacado (“sinal agora”). O tempo da operação é o do gráfico (15 min ou 1 h). Com posição aberta
+          sinal, o botão correspondente fica destacado (“sinal agora”). O tempo da operação é o do gráfico (5 min, 15 min ou 1 h). Com posição aberta
           aparece a linha da posição com o resultado ao vivo e o botão <strong>■ Fechar posição</strong> (saída manual a mercado).
         </p>
         <p>
@@ -848,6 +856,40 @@ export const HELP_SECTIONS: Array<HelpSection & { group: (typeof HELP_GROUPS)[nu
           <strong>Comparação de preço:</strong> antes de entrar o robô compara o preço atual com o do sinal — se já andou mais de 0,3R a favor
           (entrada atrasada) ou 0,5R contra, não entra. Na saída ele compara o executado com o stop/alvo e mostra o escorregamento em
           “Tempos medidos”.
+        </p>
+      </>
+    ),
+  },
+  {
+    id: "programador-entrada",
+    group: "Robô",
+    title: "Programador de entrada pela seta (contagem regressiva)",
+    keywords: "programador entrada automatica seta contagem regressiva ultimo instante milissegundo autorizado desativar 5 minutos m5",
+    body: (
+      <>
+        <p>
+          Fica logo abaixo dos botões Comprar/Vender (modo Paper, conta demo). <strong>▶ Ativar programador</strong> usa o tempo do gráfico
+          (<strong>5 min</strong>, 15 min ou 1 h), o <strong>Valor (USDT)</strong> e a tolerância da barra. A partir daí, a cada vela:
+        </p>
+        <ol>
+          <li>A contagem regressiva (minutos:segundos.milésimos, no relógio da Binance) mostra quanto falta para a vela fechar.</li>
+          <li>~20 s antes aparece a <strong>prévia da seta</strong> (▲ compra, ▼ venda ou sem seta). É só aviso.</li>
+          <li>
+            No <strong>último instante</strong> — o tempo de uma leitura da Binance antes do fechamento, medido de verdade (em geral dezenas de
+            milissegundos) — o robô no Railway lê a vela que está terminando e roda as estratégias do aplicativo com o preço daquele momento.
+          </li>
+          <li>
+            Só <strong>entra</strong> se houver seta, sem conflito (compra e venda ao mesmo tempo) e — com “Só estratégias aprovadas” ligado
+            (recomendado) — se a estratégia passou no teste com histórico real. Entra na direção da seta na abertura da vela seguinte. Se o preço
+            andar contra além da tolerância entre a decisão e a execução, não entra.
+          </li>
+          <li>Com “Sair no fim da vela”, fecha 2 s antes do fechamento da vela de entrada; sempre com stop (1,5× ATR) e alvo (2× o risco).</li>
+        </ol>
+        <p>
+          Repete em toda vela até você clicar <strong>■ Desativar programador</strong>. Uma posição por vez: com posição aberta, aquela vela é
+          pulada. O robô <strong>pausado</strong> conta mas não entra (use Iniciar robô). <strong>PARAR TUDO</strong>, emergência e Desconectar
+          conta desativam o programador — depois disso, só você ativa de novo. Funciona com o painel fechado (quem decide é o robô). Cada decisão
+          aparece em “Últimas decisões do robô”, com quantos milissegundos antes do fim da vela ela saiu. Não existe garantia de lucro.
         </p>
       </>
     ),
@@ -1292,7 +1334,7 @@ npx wrangler deploy`}</Cmd>
         <Cmd>{`cd C:\\Projetos\\TradeBinance\\frontend
 $env:VITE_WORKER_URL="https://SUA-URL-DO-WORKER"
 npm run build
-npx wrangler pages deploy dist --project-name tradebinance`}</Cmd>
+npx wrangler pages deploy dist --project-name painel-sinais-ba`}</Cmd>
       </>
     ),
   },

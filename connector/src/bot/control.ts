@@ -53,6 +53,8 @@ export class ControlSource {
   appSeenAt: number | null = null;
   /** Próxima operação agendada (ms): o robô consulta o painel um pouco antes, mesmo com o painel fechado. */
   nextOrderAt: number | null = null;
+  /** Programador de entrada pela seta (null = desativado ou o Paper não pode operar). */
+  autoEntry: AutoEntryRequest | null = null;
 
   constructor(
     private readonly workerUrl: string,
@@ -81,13 +83,14 @@ export class ControlSource {
         signal: AbortSignal.timeout(10_000),
       });
       if (!resp.ok) return { changed: false, errors: [`HTTP ${resp.status}`] };
-      const body = (await resp.json()) as { control?: unknown; updatedAt?: number | null; orders?: unknown; appSeenAt?: unknown; nextOrderAt?: unknown };
+      const body = (await resp.json()) as { control?: unknown; updatedAt?: number | null; orders?: unknown; appSeenAt?: unknown; nextOrderAt?: unknown; autoEntry?: unknown };
       const v = validateControl(body.control);
       if (!v.ok) {
         logger.warn("Controle do Worker inválido — mantendo o anterior", { errors: v.errors });
         return { changed: false, errors: v.errors };
       }
       this.orders = parseOrders(body.orders);
+      this.autoEntry = parseAutoEntry(body.autoEntry);
       this.nextOrderAt = typeof body.nextOrderAt === "number" && Number.isFinite(body.nextOrderAt) ? body.nextOrderAt : null;
       this.appSeenAt = typeof body.appSeenAt === "number" && Number.isFinite(body.appSeenAt) ? body.appSeenAt : null;
       this.updatedAt = typeof body.updatedAt === "number" ? body.updatedAt : null;
@@ -107,7 +110,7 @@ export interface ManualOrderRequest {
   symbol: string;
   direction: "LONG" | "SHORT";
   valueUsd: number;
-  interval: "15m" | "1h";
+  interval: "5m" | "15m" | "1h";
   createdAt: number;
   /** Preço que você via na tela ao clicar (proteção contra o mercado andar durante o envio). */
   refPrice: number | null;
@@ -132,7 +135,7 @@ function parseOrders(raw: unknown): ManualOrderRequest[] {
     const action = o.action === "close" ? "close" : "open";
     if (o.direction !== "LONG" && o.direction !== "SHORT") continue;
     if (action === "open" && (typeof o.valueUsd !== "number" || !(o.valueUsd >= 10) || !Number.isFinite(o.valueUsd))) continue;
-    if (o.interval !== "15m" && o.interval !== "1h") continue;
+    if (o.interval !== "5m" && o.interval !== "15m" && o.interval !== "1h") continue;
     if (typeof o.createdAt !== "number") continue;
     const refPrice = typeof o.refPrice === "number" && o.refPrice > 0 && Number.isFinite(o.refPrice) ? o.refPrice : null;
     const maxSlippagePct = typeof o.maxSlippagePct === "number" && o.maxSlippagePct >= 0.01 && o.maxSlippagePct <= 5 ? o.maxSlippagePct : null;
@@ -141,4 +144,26 @@ function parseOrders(raw: unknown): ManualOrderRequest[] {
     out.push({ id: o.id, symbol: o.symbol, direction: o.direction, valueUsd: Number(o.valueUsd) || 0, interval: o.interval, createdAt: o.createdAt, refPrice, maxSlippagePct, action, executeAt, exitAt });
   }
   return out;
+}
+
+/** Programador de entrada pela seta (formato de worker/src/lib/auto-entry.ts). */
+export interface AutoEntryRequest {
+  enabled: true;
+  symbol: string;
+  interval: "5m" | "15m" | "1h";
+  valueUsd: number;
+  maxSlippagePct: number;
+  exitAtClose: boolean;
+  requireApproved: boolean;
+}
+
+export function parseAutoEntry(raw: unknown): AutoEntryRequest | null {
+  if (typeof raw !== "object" || raw === null) return null;
+  const o = raw as Record<string, unknown>;
+  if (o.enabled !== true) return null;
+  if (typeof o.symbol !== "string" || !/^[A-Z0-9]{5,20}$/.test(o.symbol)) return null;
+  if (o.interval !== "5m" && o.interval !== "15m" && o.interval !== "1h") return null;
+  if (typeof o.valueUsd !== "number" || !Number.isFinite(o.valueUsd) || o.valueUsd < 10) return null;
+  const tol = typeof o.maxSlippagePct === "number" && o.maxSlippagePct >= 0.01 && o.maxSlippagePct <= 5 ? o.maxSlippagePct : 0.15;
+  return { enabled: true, symbol: o.symbol, interval: o.interval, valueUsd: o.valueUsd, maxSlippagePct: tol, exitAtClose: o.exitAtClose !== false, requireApproved: o.requireApproved !== false };
 }

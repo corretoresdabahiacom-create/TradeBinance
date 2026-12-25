@@ -12,6 +12,17 @@ export interface PushSubscriptionRecord {
   auth: string;
 }
 
+/**
+ * Só provedores oficiais de notificação (Chrome/Edge/Brave/Samsung, Firefox, Safari, Windows). O robô envia o aviso para
+ * este endereço; sem a lista, quem tivesse a senha poderia mandá-lo a qualquer site (SSRF).
+ */
+const PUSH_HOST_SUFFIXES = ["fcm.googleapis.com", "push.services.mozilla.com", "push.apple.com", "notify.windows.com"];
+
+export function isKnownPushHost(hostname: string): boolean {
+  const h = hostname.toLowerCase();
+  return PUSH_HOST_SUFFIXES.some((s) => h === s || h.endsWith(`.${s}`));
+}
+
 export type SubResult = { ok: true; sub: PushSubscriptionRecord } | { ok: false; error: string };
 
 export function validateSubscription(input: unknown): SubResult {
@@ -26,6 +37,9 @@ export function validateSubscription(input: unknown): SubResult {
     return { ok: false, error: "Endereço da inscrição inválido." };
   }
   if (u.protocol !== "https:") return { ok: false, error: "A inscrição precisa ser https." };
+  if (u.username || u.password || (u.port && u.port !== "443") || !isKnownPushHost(u.hostname)) {
+    return { ok: false, error: "Provedor de notificação não reconhecido." };
+  }
   const p256dh = o.keys?.p256dh;
   const auth = o.keys?.auth;
   if (typeof p256dh !== "string" || typeof auth !== "string" || p256dh.length > 200 || auth.length > 100 || !p256dh || !auth) {

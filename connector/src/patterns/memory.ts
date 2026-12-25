@@ -338,6 +338,8 @@ export interface WalkForwardSummary {
   predictedWinRatePct: number | null;
   expectancyR: number | null;
   expectancyLowerR: number | null;
+  /** Desvio-padrão do resultado por operação (R). */
+  stdR: number | null;
   profitFactor: number | null;
   totalR: number;
   maxDrawdownR: number;
@@ -426,6 +428,7 @@ export function summarizeWalkForward(trades: WalkForwardTrade[], spanMs: number)
       predictedWinRatePct: null,
       expectancyR: null,
       expectancyLowerR: null,
+      stdR: null,
       profitFactor: null,
       totalR: 0,
       maxDrawdownR: 0,
@@ -460,6 +463,7 @@ export function summarizeWalkForward(trades: WalkForwardTrade[], spanMs: number)
     predictedWinRatePct: pred / n,
     expectancyR: mean,
     expectancyLowerR: sd === null ? null : mean - (CONFIDENCE_Z * sd) / Math.sqrt(n),
+    stdR: sd,
     profitFactor: gl > 0 ? gw / gl : gw > 0 ? Infinity : null,
     totalR: eq,
     maxDrawdownR: dd,

@@ -36,8 +36,8 @@ export interface LiveStats {
   delayMs: number | null;
 }
 
-export function useLiveCandles(symbol: string, interval: "15m" | "1h") {
-  const limit = interval === "1h" ? 72 : 96;
+export function useLiveCandles(symbol: string, interval: "5m" | "15m" | "1h") {
+  const limit = interval === "1h" ? 72 : interval === "5m" ? 144 : 96;
   const intervalMs = INTERVAL_MS[interval];
   const [candles, setCandles] = useState<ChartCandle[] | null>(null);
   const [source, setSource] = useState<LiveSource>("loading");

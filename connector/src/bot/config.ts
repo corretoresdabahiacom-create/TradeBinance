@@ -123,7 +123,7 @@ export function loadBotConfig(env: Env = process.env, modeOverride?: TradingMode
     if (!/^[A-Z0-9]{5,20}$/.test(s)) throw new Error(`Símbolo inválido em BOT_SYMBOLS: ${s}`);
   }
 
-  const intervals = list(env, "BOT_INTERVALS", ["15m", "1h"]);
+  const intervals = list(env, "BOT_INTERVALS", ["5m", "15m", "1h"]);
   for (const i of intervals) {
     if (!INTERVAL_MS[i]) throw new Error(`Intervalo não suportado em BOT_INTERVALS: ${i}`);
   }

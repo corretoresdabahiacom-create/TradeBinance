@@ -124,10 +124,11 @@ export function BotPanel({ events, error }: { events: BotEvent[] | null; error: 
         <h3 style={{ fontSize: 13, margin: "0 0 6px" }}>Elegibilidade (backtest com dados reais)</h3>
         <p style={{ fontSize: 12, color: "var(--text-muted)", margin: "0 0 8px" }}>
           O robô só opera combinações aprovadas na validação (último 40% do período): ≥ 30 operações, profit factor ≥ 1,10,
-          expectância positiva nas duas metades e limite inferior de confiança (90%) da expectância acima de zero. Aprovação
+          expectância positiva nas duas metades, limite inferior de confiança (90%) da expectância acima de zero e resistência à
+          correção por múltiplos testes (Benjamini-Hochberg, 10%). Aprovação
           não garante resultado futuro.
           {typeof s.report?.data?.combosTested === "number" &&
-            ` Foram testadas ${s.report.data.combosTested} combinações — quanto mais se testa, mais aprovações aparecem por acaso.`}
+            ` Foram testadas ${s.report.data.combosTested} combinações; a correção já desconta as que passariam por acaso.`}
           {s.report && ` Último cálculo: ${time(s.report.ts)}.`}
         </p>
         {s.eligibility.length === 0 ? (

@@ -1,9 +1,12 @@
 import { useMemo, useState } from "react";
-import { apiRequest } from "../lib/api";
+import { apiRequest, errorText } from "../lib/api";
 import { usePolling } from "../hooks/usePolling";
 import type { BotEvent } from "../hooks/useBotEvents";
 import { buildCatalog } from "../lib/signal-catalog";
 import { fmtDateTime, fmtNum } from "../lib/format";
+import { fetchHistory } from "../lib/binance-history";
+import { forwardTest, MIN_CONCLUSIVE, type ForwardGroup } from "../lib/forward-test";
+import { CHART_INTERVALS, type ChartCandle } from "../lib/chart-overlays";
 
 type Preset = "today" | "7d" | "30d" | "custom";
 const DAY = 86_400_000;
@@ -46,6 +49,29 @@ export function SignalCatalog() {
     [key]
   );
   const cat = useMemo(() => buildCatalog(s.data ?? []), [s.data]);
+  const [forward, setForward] = useState<{ key: string; groups: ForwardGroup[] } | null>(null);
+  const [fwBusy, setFwBusy] = useState(false);
+  const [fwError, setFwError] = useState<string | null>(null);
+
+  async function runForward() {
+    setFwBusy(true);
+    setFwError(null);
+    try {
+      const signals = cat.rows.filter((x) => x.kind === "signal");
+      const since = Math.min(...signals.map((x) => x.ts));
+      const candles = new Map<string, ChartCandle[]>();
+      for (const x of signals) {
+        const k = `${x.symbol}|${x.interval}`;
+        const tf = CHART_INTERVALS.find((i) => i === x.interval);
+        if (tf && !candles.has(k)) candles.set(k, (await fetchHistory(x.symbol, tf, Math.ceil((Date.now() - since) / DAY) + 1)).candles);
+      }
+      setForward({ key, groups: forwardTest(signals, (sym, i) => candles.get(`${sym}|${i}`) ?? []) });
+    } catch (err) {
+      setFwError(errorText(err));
+    } finally {
+      setFwBusy(false);
+    }
+  }
   const rows = onlyTraded ? cat.rows.filter((x) => x.traded) : cat.rows;
 
   return (
@@ -95,6 +121,53 @@ export function SignalCatalog() {
               {b.strategy}: {b.signals} sinais · {b.traded} operados · {b.wins} ganhos · {fmtNum(b.resultUsd, 2, 2)} USDT
             </span>
           ))}
+        </div>
+      )}
+      <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center", fontSize: 12 }}>
+        <button type="button" className="btn" onClick={() => void runForward()} disabled={fwBusy || cat.summary.signals === 0}>
+          {fwBusy ? "Medindo…" : "Medir o que cada sinal teria dado"}
+        </button>
+        <span style={{ color: "var(--text-muted)" }}>Teste em frente com velas reais da Binance: inclui os sinais que o robô não operou.</span>
+        {fwError && <span role="alert" style={{ color: "var(--bearish)" }}>Não consegui medir: {fwError}</span>}
+      </div>
+      {forward?.key === key && (
+        <div style={{ overflowX: "auto" }}>
+          <table style={{ width: "100%", borderCollapse: "collapse" }}>
+            <thead>
+              <tr>
+                <th style={th}>Estratégia</th>
+                <th style={th}>Ativo · TF</th>
+                <th style={th}>Backtest</th>
+                <th style={th}>Encerradas</th>
+                <th style={th}>Acerto</th>
+                <th style={th}>Média por operação</th>
+                <th style={th}>Conclusão</th>
+              </tr>
+            </thead>
+            <tbody>
+              {forward.groups.map((g) => (
+                <tr key={`${g.symbol}|${g.interval}|${g.strategy}|${g.approved}`}>
+                  <td style={{ ...td, whiteSpace: "normal" }}>{g.strategy}</td>
+                  <td style={td}>
+                    {g.symbol} · {g.interval}
+                  </td>
+                  <td style={td}>{g.approved ? "aprovado" : "reprovado"}</td>
+                  <td style={td}>
+                    {g.n}
+                    {g.open > 0 && ` (+${g.open} aberta)`}
+                  </td>
+                  <td style={td}>{g.n ? `${((g.wins / g.n) * 100).toFixed(0)}%` : "—"}</td>
+                  <td style={{ ...td, color: (g.avgR ?? 0) > 0 ? "var(--bullish)" : (g.avgR ?? 0) < 0 ? "var(--bearish)" : undefined }}>
+                    {g.avgR === null ? "—" : `${g.avgR > 0 ? "+" : ""}${g.avgR.toFixed(2)}R`}
+                  </td>
+                  <td style={td}>{g.verdict === "coletando" ? `cedo demais (${g.n} de ${MIN_CONCLUSIVE})` : g.verdict === "vantagem" ? "vantagem provável" : "sem vantagem comprovada"}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+          <div style={{ fontSize: 11, color: "var(--text-muted)", marginTop: 4 }}>
+            1R = o valor arriscado até o stop. Já desconta taxas e slippage; stop vence se stop e alvo caem na mesma vela; sinais sobrepostos da mesma estratégia contam uma vez.
+          </div>
         </div>
       )}
       {s.data === null && !s.error ? (

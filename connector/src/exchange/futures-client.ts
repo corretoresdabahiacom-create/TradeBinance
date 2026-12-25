@@ -161,7 +161,7 @@ export class FuturesClient {
     // Timeout: estourar = estado DESCONHECIDO (igual a erro de rede) — quem
     // chama nunca reenvia uma ordem às cegas por causa disso.
     const t0 = performance.now();
-    const resp = await this.fetchImpl(url, { method, headers, signal: AbortSignal.timeout(this.opts.timeoutMs ?? REQUEST_TIMEOUT_MS) });
+    const resp = await this.fetchImpl(url, { method, headers, redirect: "error", signal: AbortSignal.timeout(this.opts.timeoutMs ?? REQUEST_TIMEOUT_MS) });
     const text = await resp.text();
     try {
       this.opts.onTiming?.(method, path, performance.now() - t0, resp.ok);

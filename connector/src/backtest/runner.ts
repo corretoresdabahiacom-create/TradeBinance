@@ -7,6 +7,7 @@ import {
   ELIGIBILITY_RULES,
   evaluateEligibility,
   makeFundingLookup,
+  rejectLuckyResults,
   runStrategyBacktest,
   type BacktestConfig,
   type EligibilityResult,
@@ -29,8 +30,8 @@ export interface EligibilityReport {
   results: ComboResult[];
   /**
    * Combinações avaliadas. Mesmo sem nenhuma vantagem real, cerca de
-   * 10% delas passariam SÓ no teste de confiança por acaso (os demais
-   * critérios reduzem isso). Por isso o número é sempre exibido.
+   * 10% delas passariam SÓ no teste de confiança individual; a correção
+   * de rejectLuckyResults desconta isso.
    */
   combosTested: number;
 }
@@ -85,7 +86,7 @@ export async function buildEligibilityReport(
     config,
     rules: ELIGIBILITY_RULES,
     dataRanges,
-    results,
+    results: rejectLuckyResults(results),
     combosTested: results.length,
   };
 }
@@ -97,7 +98,7 @@ export function formatReport(report: EligibilityReport): string {
     `Backtest com dados reais da Binance Futures — ${report.days} dias — gerado em ${report.generatedAt}`,
     `Custos: taxa ida+volta ${report.config.roundTripFeePct}% + slippage ${report.config.slippagePctPerSide}%/lado. Funding não descontado.`,
     "",
-    `Combinações testadas: ${report.combosTested}. Quanto mais combinações, mais "vencedoras" aparecem por acaso.`,
+    `Combinações testadas: ${report.combosTested}. A aprovação já desconta as "vencedoras" por acaso (Benjamini-Hochberg, 10%).`,
     "",
     "SÍMBOLO   TF   ESTRATÉGIA                 | VALIDAÇÃO: n   acerto   PF    E[R]  E[R]mín90 | DESENV: n   E[R]  | ELEGÍVEL",
   ];

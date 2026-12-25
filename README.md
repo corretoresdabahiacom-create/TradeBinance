@@ -92,3 +92,6 @@ cd ../frontend && npm run dev       # http://localhost:5173
 ## Testes
 `npx vitest run` em cada pasta (connector, worker, frontend). Ver
 `docs/AUDITORIA-2026-10.md` para o que foi auditado e corrigido.
+
+## Seguranca e privacidade
+Veja `docs/SEGURANCA.md` (auditoria, matriz de requisitos, senhas, backup), `docs/LGPD-MAPEAMENTO-DE-DADOS.md`, `docs/PLANO-DE-RESPOSTA-A-INCIDENTES.md` e os rascunhos em `docs/juridico/` (validar com advogado antes de publicar). Recomendado: definir `READ_TOKEN`.

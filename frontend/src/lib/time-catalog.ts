@@ -1,7 +1,8 @@
 import type { ChartCandle } from "./chart-overlays";
+import { benjaminiHochberg, meanPValue } from "./multiple-testing";
 
 /**
- * CATALOGADOR por horário (15 min ou 1 h) com velas REAIS da Binance.
+ * CATALOGADOR por horário (5 min, 15 min ou 1 h) com velas REAIS da Binance.
  *
  * Para cada horário do dia (ex.: 14:15 em Brasília), olha o que aconteceu nos últimos N dias numa operação simples:
  * ENTRAR na abertura da vela e SAIR no fechamento da mesma vela, descontando taxas + slippage (padrão 0,14% ida e volta).
@@ -23,6 +24,8 @@ export interface SlotStat {
   direction: "LONG" | "SHORT" | null;
   winPct: number;
   avgNetPct: number;
+  /** Aprovado E resiste à correção por todos os horários × direções testados (não parece sorte). */
+  robust: boolean;
 }
 
 export interface CatalogParams {
@@ -53,11 +56,14 @@ export function catalogSlots(candles: ChartCandle[], p: CatalogParams = DEFAULT_
     else by.set(k, [c]);
   }
   const out: SlotStat[] = [];
+  /** Um teste por horário × direção com amostra suficiente. */
+  const tests: Array<{ slot: SlotStat; direction: "LONG" | "SHORT"; p: number }> = [];
   for (const [minutes, cs] of [...by.entries()].sort((a, b) => a[0] - b[0])) {
     let lw = 0;
     let sw = 0;
     let ls = 0;
     let ss = 0;
+    let sq = 0;
     for (const c of cs) {
       const move = ((c.c - c.o) / c.o) * 100;
       const ln = move - p.costPct;
@@ -66,6 +72,7 @@ export function catalogSlots(candles: ChartCandle[], p: CatalogParams = DEFAULT_
       if (sn > 0) sw++;
       ls += ln;
       ss += sn;
+      sq += move * move;
     }
     const n = cs.length;
     const longWinPct = (lw / n) * 100;
@@ -79,7 +86,7 @@ export function catalogSlots(candles: ChartCandle[], p: CatalogParams = DEFAULT_
       if (longOk && (!shortOk || longWinPct >= shortWinPct)) direction = "LONG";
       else if (shortOk) direction = "SHORT";
     }
-    out.push({
+    const stat: SlotStat = {
       slot: fmtSlot(minutes),
       minutes,
       n,
@@ -90,20 +97,51 @@ export function catalogSlots(candles: ChartCandle[], p: CatalogParams = DEFAULT_
       direction,
       winPct: direction === "SHORT" ? shortWinPct : longWinPct,
       avgNetPct: direction === "SHORT" ? shortAvgNetPct : longAvgNetPct,
-    });
+      robust: false,
+    };
+    out.push(stat);
+    if (n >= p.minSamples && n > 1) {
+      const mean = longAvgNetPct + p.costPct;
+      const sd = Math.sqrt(Math.max(0, sq - n * mean * mean) / (n - 1));
+      tests.push({ slot: stat, direction: "LONG", p: meanPValue(longAvgNetPct, sd, n) }, { slot: stat, direction: "SHORT", p: meanPValue(shortAvgNetPct, sd, n) });
+    }
   }
+  benjaminiHochberg(tests.map((t) => t.p)).forEach((ok, i) => {
+    if (ok && tests[i].direction === tests[i].slot.direction) tests[i].slot.robust = true;
+  });
   return out;
 }
 
+/**
+ * PROVA DO CATÁLOGO: escolhe os horários só com os primeiros 60% dos dias e mede esses mesmos horários nos 40% seguintes,
+ * que a escolha não viu. É a pergunta que importa: "se eu tivesse seguido a lista, teria funcionado?".
+ */
+export function catalogHoldout(candles: ChartCandle[], p: CatalogParams = DEFAULT_CATALOG): { slots: number; n: number; winPct: number; avgNetPct: number } | null {
+  const closed = candles.filter((c) => c.closed && c.o > 0);
+  if (closed.length === 0) return null;
+  const split = closed[0].t + (closed[closed.length - 1].t - closed[0].t) * 0.6;
+  const chosen = new Map(
+    catalogSlots(closed.filter((c) => c.t < split), { ...p, minSamples: Math.ceil(p.minSamples * 0.6) })
+      .filter((s) => s.direction)
+      .map((s) => [s.minutes, s.direction])
+  );
+  const nets = closed.flatMap((c) => {
+    const d = c.t >= split ? chosen.get(brtMinutes(c.t)) : undefined;
+    return d ? [(((c.c - c.o) / c.o) * 100) * (d === "LONG" ? 1 : -1) - p.costPct] : [];
+  });
+  if (nets.length === 0) return null;
+  return { slots: chosen.size, n: nets.length, winPct: (nets.filter((x) => x > 0).length / nets.length) * 100, avgNetPct: nets.reduce((a, x) => a + x, 0) / nets.length };
+}
+
 /** Linhas da lista: "DD/MM HH:MM;BTCUSDT;M15;COMPRA" — só os horários aprovados dentro do período pedido. */
-export function buildList(stats: SlotStat[], opts: { date: string; from: string; to: string; interval: "15m" | "1h"; symbol: string }): string[] {
+export function buildList(stats: SlotStat[], opts: { onlyRobust?: boolean; date: string; from: string; to: string; interval: "5m" | "15m" | "1h"; symbol: string }): string[] {
   const [y, mo, d] = opts.date.split("-");
   const toMin = (t: string) => Number(t.slice(0, 2)) * 60 + Number(t.slice(3, 5));
   const a = toMin(opts.from);
   const b = toMin(opts.to);
-  const tf = opts.interval === "15m" ? "M15" : "H1";
+  const tf = opts.interval === "5m" ? "M5" : opts.interval === "15m" ? "M15" : "H1";
   return stats
-    .filter((s) => s.direction && s.minutes >= a && s.minutes <= b)
+    .filter((s) => s.direction && (s.robust || !opts.onlyRobust) && s.minutes >= a && s.minutes <= b)
     .map((s) => `${d}/${mo}/${y} ${s.slot};${opts.symbol};${tf};${s.direction === "LONG" ? "COMPRA" : "VENDA"};${s.winPct.toFixed(0)}% (n=${s.n})`);
 }
 
@@ -113,7 +151,7 @@ export interface ParsedOp {
   line: number;
   text: string;
   symbol: string;
-  interval: "15m" | "1h";
+  interval: "5m" | "15m" | "1h";
   direction: "LONG" | "SHORT";
   /** Horário de entrada (ms, horário de Brasília convertido). */
   executeAt: number;
@@ -136,7 +174,7 @@ export function brtToMs(y: number, mo: number, d: number, h: number, mi: number)
  * `07/10 14:30;BTCUSDT;H1;VENDA`, `07/10/2026 09:15 - PUT - M15`. Sem data: o próximo horário (hoje ou amanhã).
  * O par padrão é BTC/USDT; o tempo padrão é o escolhido no agendador.
  */
-export function parseList(text: string, defaults: { interval: "15m" | "1h"; symbol: string }, nowMs: number): ParseResult {
+export function parseList(text: string, defaults: { interval: "5m" | "15m" | "1h"; symbol: string }, nowMs: number): ParseResult {
   const ops: ParsedOp[] = [];
   const errors: ParseResult["errors"] = [];
   const nowBrt = new Date(nowMs + BRT_OFFSET_MS);
@@ -147,14 +185,14 @@ export function parseList(text: string, defaults: { interval: "15m" | "1h"; symb
     if (!time) return errors.push({ line: i + 1, text: line, error: "sem horário (HH:MM)" });
     const dir = DIR_BUY.test(line) ? "LONG" : DIR_SELL.test(line) ? "SHORT" : null;
     if (!dir) return errors.push({ line: i + 1, text: line, error: "sem direção (COMPRA/VENDA, CALL/PUT, LONG/SHORT)" });
-    const tfm = line.match(/\b(M15|15M|15MIN|H1|1H|M60|60M)\b/i);
-    const interval: "15m" | "1h" = tfm ? (/15/.test(tfm[1]) ? "15m" : "1h") : defaults.interval;
+    const tfm = line.match(/\b(M5|5M|5MIN|M15|15M|15MIN|H1|1H|M60|60M)\b/i);
+    const interval: "5m" | "15m" | "1h" = tfm ? (/15/.test(tfm[1]) ? "15m" : /^(M5|5M|5MIN)$/i.test(tfm[1]) ? "5m" : "1h") : defaults.interval;
     const sym = line.toUpperCase().match(/\b([A-Z0-9]{2,10})\/?(USDT)\b/);
     const symbol = sym ? `${sym[1]}USDT` : defaults.symbol;
     const h = Number(time[1]);
     const mi = Number(time[2]);
-    const step = interval === "15m" ? 15 : 60;
-    if ((h * 60 + mi) % step !== 0) return errors.push({ line: i + 1, text: line, error: `horário fora do início de vela de ${interval} (use ${interval === "15m" ? ":00, :15, :30 ou :45" : ":00"})` });
+    const step = interval === "5m" ? 5 : interval === "15m" ? 15 : 60;
+    if ((h * 60 + mi) % step !== 0) return errors.push({ line: i + 1, text: line, error: `horário fora do início de vela de ${interval} (use ${interval === "5m" ? "minutos múltiplos de 5" : interval === "15m" ? ":00, :15, :30 ou :45" : ":00"})` });
     const dm = line.match(/\b(\d{1,2})\/(\d{1,2})(?:\/(\d{2,4}))?\b/);
     let executeAt: number;
     if (dm) {

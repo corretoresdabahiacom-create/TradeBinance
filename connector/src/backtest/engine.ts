@@ -1,4 +1,5 @@
 import { checkRiskDistance, DEFAULT_RISK_DISTANCE, type RiskDistanceConfig } from "../signals/risk-distance";
+import { benjaminiHochberg, FDR, meanPValue } from "./multiple-testing";
 import type { Candle, Direction, StrategyDefinition, StrategyId } from "../signals/types";
 
 /**
@@ -267,6 +268,8 @@ export const ELIGIBILITY_RULES = {
   devFraction: 0.6,
   /** z unilateral de 90% (aprox. normal; válida com n ≥ 30). */
   confidenceZ: 1.2816,
+  /** Falsas aprovadas toleradas entre as aprovadas, considerando TODAS as combinações testadas. */
+  falseDiscoveryRate: FDR,
 };
 
 export interface EligibilityResult {
@@ -307,6 +310,22 @@ export function evaluateEligibility(trades: BacktestTrade[], dataStart: number, 
     validation,
     splitTime: Number.isFinite(splitTime) ? splitTime : null,
   };
+}
+
+/**
+ * Último critério: entre todas as combinações testadas com amostra suficiente, reprova as que o acaso explicaria
+ * (Benjamini-Hochberg). Só endurece: nunca aprova quem os critérios individuais já reprovaram.
+ */
+export function rejectLuckyResults<T extends EligibilityResult>(results: T[]): T[] {
+  const tested = results.filter((r) => r.validation.trades >= ELIGIBILITY_RULES.minValidationTrades);
+  const ps = tested.map((r) => meanPValue(r.validation.expectancyR ?? 0, r.validation.stdR, r.validation.trades));
+  const passed = benjaminiHochberg(ps);
+  const lucky = new Map(tested.flatMap((r, i) => (r.eligible && !passed[i] ? [[r, ps[i]] as const] : [])));
+  return results.map((r) =>
+    lucky.has(r)
+      ? { ...r, eligible: false, reason: `Bom isoladamente, mas não resiste à correção por ${tested.length} combinações testadas (p = ${lucky.get(r)!.toFixed(3)}): pode ser sorte.` }
+      : r
+  );
 }
 
 /** Funding vigente num instante: última taxa LIQUIDADA até ali (nunca uma futura). */

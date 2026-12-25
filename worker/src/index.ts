@@ -17,10 +17,24 @@ import {
 } from "./lib/bot-settings";
 import { D1PushStore, InMemoryPushStore, validateSubscription, type PushStore } from "./lib/push-store";
 import { D1ControlStore, InMemoryControlStore, validateControl, type ControlStore } from "./lib/bot-control";
-import { D1ManualOrderStore, InMemoryManualOrderStore, MAX_SCHEDULED, validateNewOrder, validateResult, type ManualOrderStore } from "./lib/manual-orders";
+import { D1ManualOrderStore, InMemoryManualOrderStore, MAX_SCHEDULED, validateNewOrder, validateResult, type ManualOrder, type ManualOrderStore } from "./lib/manual-orders";
+import { D1AutoEntryStore, InMemoryAutoEntryStore, validateAutoEntry, type AutoEntryStore } from "./lib/auto-entry";
 import { D1PaperAccountStore, InMemoryPaperAccountStore, freshPaperAccount, validatePaperAccount, type PaperAccountStore } from "./lib/paper-account";
 import { D1BotStatusStore, InMemoryBotStatusStore, validateStatus, type BotStatusStore } from "./lib/bot-status";
 import { D1PatternStore, evaluateGroup, InMemoryPatternStore, parseOccurrence, pooledRates, type PatternStore } from "./lib/pattern-repository";
+import {
+  anonymousKey,
+  corsHeaders,
+  originAllowed,
+  D1AuditStore,
+  D1AuthGuard,
+  InMemoryAuditStore,
+  InMemoryAuthGuard,
+  withSecurityHeaders,
+  type AuditOutcome,
+  type AuditStore,
+  type AuthGuardStore,
+} from "./lib/security";
 import { runAnalysisFromBars, DEFAULT_ANALYSIS_CONFIG, type FullAnalysisConfig, type MarketAnalysisSummary } from "./analysis/market-analysis-pipeline";
 import { BAR_MS, candlesFromBars, parseMinuteBar, type MinuteBar } from "./engines/bars/minute-bars";
 import { runBacktest, type BacktestSetup } from "./engines/backtesting/backtest-engine";
@@ -54,6 +68,12 @@ export interface Env {
   READ_TOKEN?: string;
   /** Lista de símbolos aceitos (padrão: BTCUSDT). */
   ALLOWED_SYMBOLS?: string;
+  /**
+   * Sites (origens) que podem chamar a API pelo navegador, separados por vírgula. Já valem sempre:
+   * https://tradebinance.pages.dev, as prévias *.tradebinance.pages.dev e o computador local. Só preencha se o
+   * painel for publicado em outro endereço. "*" libera qualquer site (não recomendado).
+   */
+  ALLOWED_ORIGINS?: string;
   /** "true" permite rodar SEM D1 (memória) fora do localhost — só para testes. */
   ALLOW_MEMORY_STORE?: string;
   /** Chave PÚBLICA VAPID das notificações no celular/computador (a privada fica só no connector). */
@@ -64,13 +84,6 @@ export interface Env {
 // (export default). Qualquer outro export (constante, função) faz o
 // runtime da Cloudflare recusar o Worker ao iniciar.
 const WORKER_VERSION = "2026.10.06";
-
-const CORS_HEADERS = {
-  "Access-Control-Allow-Origin": "*",
-  "Access-Control-Allow-Methods": "GET, POST, PUT, OPTIONS",
-  "Access-Control-Allow-Headers": "Content-Type, Authorization",
-  "Access-Control-Max-Age": "86400",
-};
 
 const RATE_LIMIT_WINDOW_MS = 60_000;
 const RATE_LIMIT_MAX_REQUESTS = 120;
@@ -96,6 +109,10 @@ const RETENTION = {
   botEventsMs: 45 * 86_400_000,
   patternsMs: 400 * 86_400_000,
   cacheMs: 86_400_000,
+  /** Trilha de auditoria: 13 meses no banco (exporte antes se precisar guardar mais). */
+  auditMs: 400 * 86_400_000,
+  /** Contadores de senha errada: só importam por algumas horas. */
+  authFailuresMs: 24 * 3_600_000,
 };
 
 // ── Armazenamento ─────────────────────────────────────────────────────────
@@ -112,6 +129,9 @@ interface Stores {
   status: BotStatusStore;
   paper: PaperAccountStore;
   orders: ManualOrderStore;
+  auto: AutoEntryStore;
+  guard: AuthGuardStore;
+  audit: AuditStore;
   persistent: boolean;
 }
 
@@ -127,6 +147,9 @@ const memory: Stores = {
   status: new InMemoryBotStatusStore(),
   paper: new InMemoryPaperAccountStore(),
   orders: new InMemoryManualOrderStore(),
+  auto: new InMemoryAutoEntryStore(),
+  guard: new InMemoryAuthGuard(),
+  audit: new InMemoryAuditStore(),
   persistent: false,
 };
 
@@ -154,6 +177,9 @@ function getStores(env: Env, url: URL): Stores | null {
       status: new D1BotStatusStore(db),
       paper: new D1PaperAccountStore(db),
       orders: new D1ManualOrderStore(db),
+      auto: new D1AutoEntryStore(db),
+      guard: new D1AuthGuard(db),
+      audit: new D1AuditStore(db),
       persistent: true,
     };
   }
@@ -206,12 +232,6 @@ function rawJson(text: string, extraHeaders: Record<string, string> = {}): Respo
   return new Response(text, { status: 200, headers: { "Content-Type": "application/json; charset=utf-8", ...extraHeaders } });
 }
 
-function withCors(resp: Response): Response {
-  const headers = new Headers(resp.headers);
-  for (const [k, v] of Object.entries(CORS_HEADERS)) headers.set(k, v);
-  return new Response(resp.body, { status: resp.status, headers });
-}
-
 function clamp(value: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, value));
 }
@@ -225,12 +245,27 @@ function numberParam(url: URL, name: string, fallback: number, min: number, max:
 }
 
 async function readJson(request: Request): Promise<{ ok: true; body: unknown } | { ok: false; resp: Response }> {
-  const len = Number(request.headers.get("Content-Length") ?? "0");
-  if (len > MAX_BODY_BYTES) return { ok: false, resp: json({ error: "Corpo grande demais." }, 413) };
+  const tooBig = { ok: false as const, resp: json({ error: "Corpo grande demais." }, 413) };
+  if (Number(request.headers.get("Content-Length") ?? "0") > MAX_BODY_BYTES) return tooBig;
   try {
-    const text = await request.text();
-    if (text.length > MAX_BODY_BYTES) return { ok: false, resp: json({ error: "Corpo grande demais." }, 413) };
-    return { ok: true, body: JSON.parse(text) };
+    // Lê aos pedaços e para no limite: sem Content-Length (chunked) um corpo de 100 MB não pode ir inteiro para a memória.
+    const reader = request.body?.getReader();
+    const chunks: Uint8Array[] = [];
+    let size = 0;
+    while (reader) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      size += value.byteLength;
+      if (size > MAX_BODY_BYTES) {
+        await reader.cancel().catch(() => undefined);
+        return tooBig;
+      }
+      chunks.push(value);
+    }
+    const all = new Uint8Array(size);
+    let off = 0;
+    for (const c of chunks) { all.set(c, off); off += c.byteLength; }
+    return { ok: true, body: JSON.parse(new TextDecoder().decode(all)) };
   } catch {
     return { ok: false, resp: json({ error: "JSON inválido." }, 400) };
   }
@@ -316,6 +351,8 @@ async function runRetention(stores: Stores, nowMs: number): Promise<void> {
     stores.events.deleteOlderThan(nowMs - RETENTION.botEventsMs),
     stores.patterns.deleteOlderThan(nowMs - RETENTION.patternsMs),
     stores.cache.deleteOlderThan(nowMs - RETENTION.cacheMs),
+    stores.audit.deleteOlderThan(nowMs - RETENTION.auditMs),
+    stores.guard.deleteOlderThan(nowMs - RETENTION.authFailuresMs),
   ]);
 }
 
@@ -328,6 +365,10 @@ interface Ctx {
   stores: Stores;
   symbols: Set<string>;
   waitUntil: (p: Promise<unknown>) => void;
+  /** Chave anônima do cliente (HMAC do IP); null fora da Cloudflare (testes locais sem CF-Connecting-IP). */
+  clientKey: string | null;
+  /** Resumo curto, sem dados sensíveis, que o handler deixa para a trilha de auditoria. */
+  auditNote?: string;
 }
 
 async function handleBarsIngest(ctx: Ctx, symbol: string): Promise<Response> {
@@ -661,7 +702,10 @@ async function handleControlGet(ctx: Ctx): Promise<Response> {
   const nextOrderAt = paperOn
     ? ((await ctx.stores.orders.scheduled(now).catch(() => [])).map((o) => o.executeAt ?? 0).find((t) => t > now + 30_000) ?? null)
     : null;
-  return json({ control, updatedAt, editable: adminEnabled(ctx.env), appSeenAt, bots, orders, nextOrderAt });
+  // autoEntry: programador de entrada pela seta (só chega ao robô quando o Paper pode operar).
+  const auto = await ctx.stores.auto.get().catch(() => null);
+  const autoEntry = paperOn && auto?.config.enabled ? auto.config : null;
+  return json({ control, updatedAt, editable: adminEnabled(ctx.env), appSeenAt, bots, orders, nextOrderAt, autoEntry });
 }
 
 async function orderGate(ctx: Ctx): Promise<Response | null> {
@@ -689,10 +733,10 @@ async function handleOrderPost(ctx: Ctx): Promise<Response> {
   if (!v.ok) return json({ error: v.error }, 400);
   const problem = await orderModeProblem(ctx, v.order.executeAt !== null);
   if (problem) return json({ error: problem }, 409);
-  if (v.order.executeAt === null && (await ctx.stores.orders.pending(now)).filter((o) => o.executeAt === null).length >= 3) {
-    return json({ error: "Já há ordens esperando o robô. Aguarde o resultado." }, 429);
-  }
   const order = await ctx.stores.orders.add(v.order, now);
+  if (!order) {
+    return json({ error: v.order.executeAt === null ? "Já há ordens esperando o robô. Aguarde o resultado." : `No máximo ${MAX_SCHEDULED} operações pendentes. Cancele algumas antes.` }, 429);
+  }
   return json({ order });
 }
 
@@ -714,11 +758,18 @@ async function handleOrderBatch(ctx: Ctx): Promise<Response> {
   }
   const problem = await orderModeProblem(ctx, true);
   if (problem) return json({ error: problem }, 409);
-  if ((await ctx.stores.orders.countPending()) + valid.length > MAX_SCHEDULED) {
-    return json({ error: `No máximo ${MAX_SCHEDULED} operações pendentes. Cancele algumas antes.` }, 429);
+  const full = () => json({ error: `No máximo ${MAX_SCHEDULED} operações pendentes. Cancele algumas antes.` }, 429);
+  if ((await ctx.stores.orders.countPending()) + valid.length > MAX_SCHEDULED) return full();
+  const created: ManualOrder[] = [];
+  for (const o of valid) {
+    const added = await ctx.stores.orders.add(o, now);
+    if (!added) {
+      // Outro pedido encheu a fila no meio deste: desfaz, porque a lista é tudo ou nada.
+      for (const c of created) await ctx.stores.orders.resolve(c.id, "rejected", "Lista não coube na fila de operações.", now);
+      return full();
+    }
+    created.push(added);
   }
-  const created = [];
-  for (const o of valid) created.push(await ctx.stores.orders.add(o, now));
   return json({ created: created.length, orders: created });
 }
 
@@ -735,6 +786,28 @@ async function handleOrderCancel(ctx: Ctx): Promise<Response> {
   let cancelled = 0;
   for (const id of ids as string[]) if (await ctx.stores.orders.resolve(id, "rejected", "Cancelada por você.", Date.now())) cancelled++;
   return json({ cancelled });
+}
+
+async function handleAutoEntryGet(ctx: Ctx): Promise<Response> {
+  const { config, updatedAt } = await ctx.stores.auto.get();
+  return json({ config, updatedAt, intervals: ["5m", "15m", "1h"] });
+}
+
+/** Ativa/desativa o programador de entrada pela seta. Ativar só no Paper e com o robô religado. Desativar sempre pode. */
+async function handleAutoEntryPut(ctx: Ctx): Promise<Response> {
+  const denied = await orderGate(ctx);
+  if (denied) return denied;
+  const parsed = await readJson(ctx.request);
+  if (!parsed.ok) return parsed.resp;
+  const v = validateAutoEntry((parsed.body as { config?: unknown } | null)?.config);
+  if (!v.ok) return json({ error: v.error }, 400);
+  if (v.config.enabled) {
+    const problem = await orderModeProblem(ctx, false);
+    if (problem) return json({ error: problem }, 409);
+  }
+  const now = Date.now();
+  await ctx.stores.auto.put(v.config, now);
+  return json({ config: v.config, updatedAt: now });
 }
 
 async function handleOrdersList(ctx: Ctx): Promise<Response> {
@@ -783,9 +856,10 @@ async function handleBinanceKlines(ctx: Ctx, symbol: string): Promise<Response> 
  * minuto sem barra não vira vela).
  */
 async function handleCandles(ctx: Ctx, symbol: string): Promise<Response> {
-  const interval = ctx.url.searchParams.get("interval") === "1h" ? "1h" : "15m";
-  const windowMs = interval === "1h" ? 3_600_000 : 900_000;
-  const limit = Math.round(numberParam(ctx.url, "limit", 96, 10, interval === "1h" ? 100 : 160));
+  const q = ctx.url.searchParams.get("interval");
+  const interval = q === "1h" ? "1h" : q === "5m" ? "5m" : "15m";
+  const windowMs = interval === "1h" ? 3_600_000 : interval === "5m" ? 300_000 : 900_000;
+  const limit = Math.round(numberParam(ctx.url, "limit", 96, 10, interval === "1h" ? 100 : interval === "5m" ? 240 : 160));
   const now = Date.now();
   const to = minuteOf(now) + BAR_MS;
   const from = Math.floor(to / windowMs) * windowMs - (limit - 1) * windowMs;
@@ -827,6 +901,12 @@ async function handleControlPut(ctx: Ctx): Promise<Response> {
   }
   const now = Date.now();
   await ctx.stores.control.put(v.control, now);
+  ctx.auditNote = `modo=${v.control.mode ?? "paper"} pausa=${v.control.halt} pararTudo=${v.control.stopAll ? "sim" : "nao"} desconectar=${v.control.disconnect ? "sim" : "nao"}`;
+  // PARAR TUDO / emergência / desconectar desligam o programador de entrada: depois, só o usuário ativa de novo.
+  if (v.control.stopAll || v.control.disconnect || v.control.halt === "emergency" || (v.control.mode ?? "paper") !== "paper") {
+    const auto = await ctx.stores.auto.get();
+    if (auto.config.enabled) await ctx.stores.auto.put({ ...auto.config, enabled: false }, now);
+  }
   return json({ control: v.control, updatedAt: now });
 }
 
@@ -878,7 +958,16 @@ async function handlePaperReset(ctx: Ctx): Promise<Response> {
 async function handleAdminCheck(ctx: Ctx): Promise<Response> {
   if (!adminEnabled(ctx.env)) return json({ error: "Configure um ADMIN_TOKEN (diferente do INGEST_TOKEN) no Worker." }, 503);
   if (!isAdmin(ctx.request, ctx.env)) return json({ error: "Senha de administrador incorreta." }, 401);
+  if (ctx.clientKey) await ctx.stores.guard.clear(ctx.clientKey).catch(() => undefined);
   return json({ ok: true });
+}
+
+/** Trilha de auditoria (só leitura, só administrador): quem mexeu em quê, tentativas negadas e bloqueios. */
+async function handleAuditGet(ctx: Ctx): Promise<Response> {
+  if (!adminEnabled(ctx.env)) return json({ error: "Configure um ADMIN_TOKEN (diferente do INGEST_TOKEN) no Worker." }, 503);
+  if (!isAdmin(ctx.request, ctx.env)) return json({ error: "Senha de administrador incorreta." }, 401);
+  const limit = Math.round(numberParam(ctx.url, "limit", 100, 1, 500));
+  return json({ entries: await ctx.stores.audit.recent(limit), retentionDays: Math.round(RETENTION.auditMs / 86_400_000) });
 }
 
 async function handlePresence(ctx: Ctx): Promise<Response> {
@@ -953,11 +1042,16 @@ const ROUTES: Route[] = [
   { pattern: /^\/api\/bot\/paper-order$/, methods: { POST: { access: "public", handler: (c) => handleOrderPost(c) } } },
   { pattern: /^\/api\/bot\/paper-orders\/batch$/, methods: { POST: { access: "public", handler: (c) => handleOrderBatch(c) } } },
   { pattern: /^\/api\/bot\/paper-orders\/cancel$/, methods: { POST: { access: "public", handler: (c) => handleOrderCancel(c) } } },
+  {
+    pattern: /^\/api\/bot\/auto-entry$/,
+    methods: { GET: { access: "read", handler: (c) => handleAutoEntryGet(c) }, PUT: { access: "public", handler: (c) => handleAutoEntryPut(c) } },
+  },
   { pattern: /^\/api\/bot\/paper-orders$/, methods: { GET: { access: "read", handler: (c) => handleOrdersList(c) } } },
   { pattern: /^\/api\/ingest\/paper-orders\/result$/, methods: { POST: { access: "ingest", handler: (c) => handleOrderResult(c) } } },
   { pattern: /^\/api\/binance\/([A-Za-z0-9]+)\/klines$/, symbolGroup: 1, methods: { GET: { access: "read", handler: (c, m) => handleBinanceKlines(c, m[1].toUpperCase()) } } },
   { pattern: /^\/api\/market\/([A-Za-z0-9]+)\/candles$/, symbolGroup: 1, methods: { GET: { access: "read", handler: (c, m) => handleCandles(c, m[1].toUpperCase()) } } },
   { pattern: /^\/api\/ingest\/bot-status$/, methods: { POST: { access: "ingest", handler: (c) => handleStatusIngest(c) } } },
+  { pattern: /^\/api\/admin\/audit$/, methods: { GET: { access: "public", handler: (c) => handleAuditGet(c) } } },
   { pattern: /^\/api\/admin\/check$/, methods: { POST: { access: "public", handler: (c) => handleAdminCheck(c) } } },
   { pattern: /^\/api\/bot\/presence$/, methods: { POST: { access: "read", handler: (c) => handlePresence(c) } } },
   { pattern: /^\/api\/push\/config$/, methods: { GET: { access: "read", handler: (c) => handlePushConfig(c) } } },
@@ -967,11 +1061,25 @@ const ROUTES: Route[] = [
   { pattern: /^\/api\/ingest\/push-gone$/, methods: { POST: { access: "ingest", handler: (c) => handlePushGone(c) } } },
 ];
 
-async function route(request: Request, env: Env, waitUntil: (p: Promise<unknown>) => void): Promise<Response> {
+const AUDITED_OUTCOME = (status: number): AuditOutcome => (status < 300 ? "ok" : status === 401 ? "negado" : "recusado");
+
+async function route(
+  request: Request,
+  env: Env,
+  waitUntil: (p: Promise<unknown>) => void,
+  stores: Stores | null,
+  clientKey: string | null
+): Promise<Response> {
   const url = new URL(request.url);
 
   if (url.pathname === "/api/health") {
-    return json({ ok: true, app: "Trade Binance", version: WORKER_VERSION, database: env.DB ? "d1" : "memory", ingestConfigured: Boolean(env.INGEST_TOKEN), adminConfigured: adminEnabled(env), readProtected: Boolean(env.READ_TOKEN) });
+    // Anônimo: só "estou vivo". Quem tem uma senha válida vê também a configuração (para conferir o deploy).
+    const known = isIngest(request, env) || isAdmin(request, env) || (Boolean(env.READ_TOKEN) && bearer(request, env.READ_TOKEN));
+    return json(
+      known
+        ? { ok: true, app: "Trade Binance", version: WORKER_VERSION, database: env.DB ? "d1" : "memory", ingestConfigured: Boolean(env.INGEST_TOKEN), adminConfigured: adminEnabled(env), readProtected: Boolean(env.READ_TOKEN) }
+        : { ok: true, app: "Trade Binance", version: WORKER_VERSION }
+    );
   }
   if (/^\/api\/ingest\/[A-Za-z0-9]+\/trades$/.test(url.pathname)) {
     return json({ error: "Rota antiga. Atualize o connector: ele agora envia barras de 1 minuto para /api/ingest/:symbol/bars." }, 410);
@@ -994,36 +1102,103 @@ async function route(request: Request, env: Env, waitUntil: (p: Promise<unknown>
     if (r.symbolGroup !== undefined && !symbols.has(m[r.symbolGroup].toUpperCase())) {
       return json({ error: `Símbolo não suportado: ${m[r.symbolGroup].toUpperCase()}.` }, 400);
     }
-    const stores = getStores(env, url);
     if (!stores) {
       return json(
         { error: "Banco D1 não configurado neste Worker. Crie o banco, preencha o database_id no wrangler.toml e faça o deploy de novo (veja a Ajuda → Banco de dados)." },
         503
       );
     }
+    const ctx: Ctx = { request, url, env, stores, symbols, waitUntil, clientKey };
     try {
-      return await entry.handler({ request, url, env, stores, symbols, waitUntil }, m);
+      const resp = await entry.handler(ctx, m);
+      // Trilha de auditoria: toda escrita feita com a senha de administrador (modo, parada, ordens, configurações…).
+      // Pedido sem senha não grava: 1 linha por pedido anônimo deixaria qualquer um esgotar a cota diária do D1 e parar o robô.
+      if (entry.access === "public" && request.method !== "GET" && resp.status !== 503 && request.headers.has("Authorization")) {
+        waitUntil(
+          stores.audit
+            .add({ ts: Date.now(), actor: resp.status === 401 ? "anonimo" : "admin", action: `${request.method} ${url.pathname}`, outcome: AUDITED_OUTCOME(resp.status), ipHash: clientKey, detail: ctx.auditNote ?? `HTTP ${resp.status}` })
+            .catch(() => undefined)
+        );
+      }
+      return resp;
     } catch (err) {
       logger.error("Worker", `Falha em ${request.method} ${url.pathname}`, { error: err instanceof Error ? err.message : String(err) });
       return json({ error: "Falha interna. Tente de novo em instantes." }, 500);
     }
   }
-  return json({ error: "Rota não encontrada.", routes: ["/api/health", ...ROUTES.map((r) => r.pattern.source)] }, 404);
+  return json({ error: "Rota não encontrada." }, 404);
+}
+
+const recentGuesses = new Set<string>();
+async function isNewGuess(clientKey: string, credential: string): Promise<boolean> {
+  const id = await anonymousKey(clientKey, credential);
+  if (recentGuesses.has(id)) return false;
+  if (recentGuesses.size >= 10_000) recentGuesses.clear();
+  recentGuesses.add(id);
+  return true;
 }
 
 export default {
   async fetch(request: Request, env: Env, ctx?: { waitUntil(p: Promise<unknown>): void }): Promise<Response> {
-    if (request.method === "OPTIONS") return withCors(new Response(null, { status: 204 }));
+    const cors = corsHeaders(request.headers.get("Origin"), env.ALLOWED_ORIGINS);
+    const finish = (resp: Response) => withSecurityHeaders(resp, cors);
+    if (request.method === "OPTIONS") return finish(new Response(null, { status: 204 }));
+
+    const url = new URL(request.url);
+    const pending: Promise<unknown>[] = [];
+    const waitUntil = (p: Promise<unknown>) => (ctx?.waitUntil ? ctx.waitUntil(p) : pending.push(p));
+    const stores = getStores(env, url);
+
+    const ip = request.headers.get("CF-Connecting-IP");
+    const hasCredential = request.headers.has("Authorization");
+    // Fora da Cloudflare (testes/desenvolvimento) não há IP confiável: o bloqueio por tentativas só vale em produção.
+    const clientKey = ip ? await anonymousKey(env.ADMIN_TOKEN ?? env.INGEST_TOKEN ?? "", rateLimitKey(ip)) : null;
+
+    // Navegador em site de terceiros não grava nada aqui (CORS só esconde a resposta; o pedido chegaria). O robô não envia Origin.
+    const origin = request.headers.get("Origin");
+    if (origin && request.method !== "GET" && request.method !== "HEAD" && !originAllowed(origin, env.ALLOWED_ORIGINS)) {
+      return finish(json({ error: "Origem não permitida." }, 403));
+    }
+
+    // Cliente bloqueado por senhas erradas: recusa TUDO que traga senha (inclusive a certa) até o prazo acabar.
+    if (hasCredential && clientKey && stores) {
+      // O contador em memória vale junto: com o D1 fora do ar ou sem cota, o bloqueio não pode sumir.
+      const until = Math.max(await stores.guard.lockedUntil(clientKey, Date.now()).catch(() => 0), await memory.guard.lockedUntil(clientKey, Date.now()));
+      if (until > 0) {
+        const wait = Math.max(1, Math.ceil((until - Date.now()) / 1000));
+        return finish(json({ error: "Muitas tentativas com senha errada. Aguarde e tente de novo." }, 429, { "Retry-After": String(wait) }));
+      }
+    }
 
     // Quem tem token (connector, administrador, leitura) não entra no limite por IP.
     const trusted = isIngest(request, env) || isAdmin(request, env) || (Boolean(env.READ_TOKEN) && bearer(request, env.READ_TOKEN));
-    if (!trusted && rateLimiter.isRateLimited(rateLimitKey(request.headers.get("CF-Connecting-IP") ?? "unknown"))) {
-      return withCors(json({ error: "Limite de requisições excedido. Tente novamente em instantes." }, 429, { "Retry-After": "30" }));
+    // Palpite errado também não: responder 429 a ele e 200 à senha certa revelaria a certa. Quem o segura é o bloqueio progressivo.
+    if (!trusted && !hasCredential && rateLimiter.isRateLimited(rateLimitKey(ip ?? "unknown"))) {
+      return finish(json({ error: "Limite de requisições excedido. Tente novamente em instantes." }, 429, { "Retry-After": "30" }));
     }
-    const pending: Promise<unknown>[] = [];
-    const waitUntil = (p: Promise<unknown>) => (ctx?.waitUntil ? ctx.waitUntil(p) : pending.push(p));
-    const resp = await route(request, env, waitUntil);
+
+    // Senha que não é nenhuma das configuradas: 401 em QUALQUER rota. Se alguma respondesse diferente (health, leitura aberta),
+    // serviria para testar palpites sem contar como tentativa.
+    const resp =
+      hasCredential && !trusted
+        ? json({ error: request.method === "GET" && !url.pathname.startsWith("/api/admin/") ? "Senha de leitura incorreta." : "Senha de administrador incorreta." }, 401)
+        : await route(request, env, waitUntil, stores, clientKey);
+
+    // Senha apresentada e recusada: conta a falha, audita e, se passou do limite, bloqueia (progressivo, teto de 1 h).
+    // A MESMA senha errada repetida (o painel consulta várias rotas juntas) conta uma vez: não é um palpite novo.
+    if (hasCredential && resp.status === 401 && clientKey && stores && (await isNewGuess(clientKey, request.headers.get("Authorization") ?? ""))) {
+      const now = Date.now();
+      try {
+        const f = await stores.guard.registerFailure(clientKey, now).catch(() => memory.guard.registerFailure(clientKey, now));
+        waitUntil(stores.audit.add({ ts: now, actor: "anonimo", action: "auth.falha", outcome: "negado", ipHash: clientKey, detail: `${request.method} ${url.pathname} (tentativa ${f.fails})` }).catch(() => undefined));
+        if (f.newlyLocked) {
+          waitUntil(stores.audit.add({ ts: now, actor: "anonimo", action: "auth.bloqueio", outcome: "recusado", ipHash: clientKey, detail: `bloqueado por ${Math.round((f.lockedUntil - now) / 1000)} s` }).catch(() => undefined));
+        }
+      } catch (err) {
+        logger.warn("Worker", "Não consegui registrar a tentativa de senha", { error: err instanceof Error ? err.message : String(err) });
+      }
+    }
     if (pending.length) await Promise.allSettled(pending);
-    return withCors(resp);
+    return finish(resp);
   },
 };

@@ -235,3 +235,18 @@ números sem formatação brasileira; erro numa seção apagava o painel inteiro
   líquida > 0. Leitura de listas em formatos comuns (M15;BTCUSDT;14:30;CALL etc.).
 - Connector: robô que falha ao iniciar sai de cena e é religado com espera crescente (30 s → 10 min); antes ficava "operando" sem rodar.
 - Atraso Binance → tela agora desconta o relógio da Binance (`/fapi/v1/time`).
+
+## Programador de entrada pela seta e tempo de 5 minutos (2026-10-08)
+
+- **Tempo gráfico de 5 min** no gráfico, na entrada manual, no catalogador (lista `M5`) e no agendador. O robô passa a acompanhar
+  `5m,15m,1h` por padrão (`BOT_INTERVALS`). Posições em tempos fora de `BOT_INTERVALS` também são acompanhadas (stop/alvo/tempo máximo).
+- **Programador de entrada** (modo Paper, abaixo de Comprar/Vender): contagem regressiva em milésimos até o fim da vela. A decisão é do
+  robô no Railway, no relógio da Binance, no último instante: dispara `p95(REST) + 40 ms` antes do fechamento (80 ms–1,5 s), lê a vela
+  que termina e roda as estratégias. Entra pela seta só se houver seta, sem conflito e — com "Só estratégias aprovadas" (padrão) —
+  aprovada no backtest com histórico real. Decisão terminada mais de 2 s após o fechamento é descartada. Entrada na abertura da vela
+  seguinte, com comparação do preço da decisão × execução (tolerância), custos/atrasos medidos, stop 1,5×ATR e alvo 2R; saída opcional
+  2 s antes do fim da vela. Uma posição por vez. Repete até o usuário desativar.
+- Segurança: só Paper; exige senha de administrador; PARAR TUDO, emergência, Desconectar e troca de modo **desativam** o programador no
+  Worker (nada religa sozinho); robô pausado conta mas não entra. Cada decisão vira evento `auto_entry` (fora da lista geral para não
+  empurrar os outros eventos) e aparece em "Últimas decisões do robô" com o tempo da decisão em relação ao fechamento.
+- Testes: Worker 228, connector 265 (inclui o robô decidindo ~80 ms antes do fim de uma vela de 5 min e entrando pela seta), painel 41.

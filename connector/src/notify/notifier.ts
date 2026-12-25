@@ -1,5 +1,16 @@
 import webpush from "web-push";
 import { logger } from "../logger";
+
+const PUSH_HOST_SUFFIXES = ["fcm.googleapis.com", "push.services.mozilla.com", "push.apple.com", "notify.windows.com"];
+export function isKnownPushEndpoint(endpoint: string): boolean {
+  try {
+    const u = new URL(endpoint);
+    const h = u.hostname.toLowerCase();
+    return u.protocol === "https:" && !u.username && !u.password && (!u.port || u.port === "443") && PUSH_HOST_SUFFIXES.some((x) => h === x || h.endsWith(`.${x}`));
+  } catch {
+    return false;
+  }
+}
 import type { BotEvent } from "../bot/events";
 import { channelsOf, type NotifyConfig } from "./config";
 import { absenceNotice, alertNotice, plainText, signalNotice, type Notice } from "./format";
@@ -261,7 +272,8 @@ export class Notifier {
   }
 
   private async sendPush(n: Notice): Promise<void> {
-    const subs = await this.subscriptions();
+    // Defesa em profundidade: mesmo que o banco tenha um endereço estranho, só enviamos a provedores oficiais de push.
+    const subs = (await this.subscriptions()).filter((s) => isKnownPushEndpoint(s.endpoint));
     if (subs.length === 0) return;
     const payload = JSON.stringify({ title: n.title, body: n.body, level: n.level, tag: n.tag, url: "/" });
     const send =

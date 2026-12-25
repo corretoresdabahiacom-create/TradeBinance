@@ -48,3 +48,14 @@ describe("catalogador por horário (velas reais)", () => {
     expect(p.errors.map((e) => e.error)).toEqual([expect.stringMatching(/fora do início/), "sem horário (HH:MM)"]);
   });
 });
+
+describe("tempo de 5 minutos", () => {
+  it("lista colada aceita M5 e exige minuto múltiplo de 5", async () => {
+    const { parseList } = await import("../time-catalog");
+    const now = Date.UTC(2026, 9, 8, 12, 0); // 09:00 em Brasília
+    const r = parseList("M5;BTCUSDT;10:35;CALL\n10:37 PUT M5\n11:00 COMPRA", { interval: "5m", symbol: "BTCUSDT" }, now);
+    expect(r.ops.map((o) => o.interval)).toEqual(["5m", "5m"]);
+    expect(r.errors).toHaveLength(1);
+    expect(r.errors[0].error).toMatch(/múltiplos de 5/);
+  });
+});

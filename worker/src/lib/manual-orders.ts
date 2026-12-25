@@ -8,7 +8,9 @@ export const MANUAL_ORDER_TTL_MS = 120_000;
 /** O robô recebe a ordem agendada até 30 s antes do horário e espera a hora exata para executar. */
 export const DELIVER_AHEAD_MS = 30_000;
 export const MAX_SCHEDULED = 60;
-export const MANUAL_INTERVALS = ["15m", "1h"] as const;
+/** Pedidos "agora" esperando o robô ao mesmo tempo. */
+export const MAX_IMMEDIATE = 3;
+export const MANUAL_INTERVALS = ["5m", "15m", "1h"] as const;
 export type ManualInterval = (typeof MANUAL_INTERVALS)[number];
 export type ManualAction = "open" | "close";
 
@@ -63,7 +65,7 @@ export function validateNewOrder(input: unknown, nowMs = Date.now()): { ok: true
   if (typeof o.valueUsd !== "number" || !Number.isFinite(o.valueUsd) || o.valueUsd < 10 || o.valueUsd > 10_000_000) {
     return { ok: false, error: "Informe o valor da posição em USDT (de 10 a 10.000.000)." };
   }
-  if (o.interval !== "15m" && o.interval !== "1h") return { ok: false, error: "O tempo precisa ser 15m ou 1h." };
+  if (!MANUAL_INTERVALS.includes(o.interval as ManualInterval)) return { ok: false, error: "O tempo precisa ser 5m, 15m ou 1h." };
   const refPrice = o.refPrice ?? null;
   if (refPrice !== null && (typeof refPrice !== "number" || !Number.isFinite(refPrice) || refPrice <= 0)) return { ok: false, error: "Preço de referência inválido." };
   const tol = o.maxSlippagePct ?? null;
@@ -87,7 +89,7 @@ export function validateNewOrder(input: unknown, nowMs = Date.now()): { ok: true
       symbol: o.symbol,
       direction: o.direction,
       valueUsd: Math.round(o.valueUsd * 100) / 100,
-      interval: o.interval,
+      interval: o.interval as ManualInterval,
       refPrice: executeAt !== null ? null : refPrice, // agendada: não há "preço do clique"
       maxSlippagePct: tol,
       executeAt,
@@ -106,7 +108,8 @@ export function validateResult(input: unknown): { ok: true; id: string; status: 
 }
 
 export interface ManualOrderStore {
-  add(order: NewManualOrder, nowMs: number): Promise<ManualOrder>;
+  /** null = fila cheia. O limite é conferido na própria gravação: pedidos simultâneos não passam dele. */
+  add(order: NewManualOrder, nowMs: number): Promise<ManualOrder | null>;
   /** Pendentes que o robô já pode receber (agora ou agendadas para os próximos 30 s). As vencidas viram "rejected". */
   pending(nowMs: number): Promise<ManualOrder[]>;
   /** Agendadas ainda no futuro (para o painel e para o robô saber quando acordar). */
@@ -179,12 +182,17 @@ export class D1ManualOrderStore implements ManualOrderStore {
   async add(order: NewManualOrder, nowMs: number) {
     await this.ensure();
     const id = newId();
-    await this.db
+    const now = order.executeAt === null;
+    const r = await this.db
       .prepare(
-        "INSERT INTO manual_orders (id, symbol, direction, value_usd, interval, created_at, status, ref_price, max_slip_pct, action, execute_at, exit_at) VALUES (?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?, ?)"
+        "INSERT INTO manual_orders (id, symbol, direction, value_usd, interval, created_at, status, ref_price, max_slip_pct, action, execute_at, exit_at) SELECT ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?, ? " +
+          "WHERE (SELECT COUNT(*) FROM manual_orders WHERE status = 'pending' AND COALESCE(execute_at, created_at) >= ?" +
+          (now ? " AND execute_at IS NULL" : "") +
+          ") < ?"
       )
-      .bind(id, order.symbol, order.direction, order.valueUsd, order.interval, nowMs, order.refPrice, order.maxSlippagePct, order.action, order.executeAt, order.exitAt)
+      .bind(id, order.symbol, order.direction, order.valueUsd, order.interval, nowMs, order.refPrice, order.maxSlippagePct, order.action, order.executeAt, order.exitAt, nowMs - MANUAL_ORDER_TTL_MS, now ? MAX_IMMEDIATE : MAX_SCHEDULED)
       .run();
+    if ((r.meta?.changes ?? 0) === 0) return null;
     await this.db.prepare("DELETE FROM manual_orders WHERE created_at < ? AND status != 'pending'").bind(nowMs - 30 * 86_400_000).run();
     return { id, ...order, createdAt: nowMs, status: "pending" as const, message: null, resolvedAt: null };
   }
@@ -244,6 +252,9 @@ export class InMemoryManualOrderStore implements ManualOrderStore {
     }
   }
   async add(order: NewManualOrder, nowMs: number) {
+    this.expire(nowMs);
+    const now = order.executeAt === null;
+    if (this.rows.filter((r) => r.status === "pending" && (!now || r.executeAt === null)).length >= (now ? MAX_IMMEDIATE : MAX_SCHEDULED)) return null;
     const o: ManualOrder = { id: newId(), ...order, createdAt: nowMs, status: "pending", message: null, resolvedAt: null };
     this.rows.push(o);
     return o;

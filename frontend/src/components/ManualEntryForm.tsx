@@ -7,13 +7,15 @@ import { getLivePrice, useLivePrice } from "../lib/live-price";
 import { fmtRemaining, useAdminSession } from "../lib/admin-session";
 import { latestHint } from "../lib/entry-hint";
 import { HelpLink } from "../help/HelpContext";
+import { intervalLabel } from "../lib/chart-overlays";
+import { AutoEntryPanel } from "./AutoEntryPanel";
 
 interface OrderRow {
   id: string;
   action?: "open" | "close";
   direction: "LONG" | "SHORT";
   valueUsd: number;
-  interval: "15m" | "1h";
+  interval: "5m" | "15m" | "1h";
   createdAt: number;
   executeAt?: number | null;
   status: "pending" | "done" | "rejected";
@@ -25,7 +27,7 @@ const px = (v: number) => v.toLocaleString("pt-BR", { maximumFractionDigits: 1, 
 
 /**
  * Barra de operação COLADA ao gráfico (conta demo, modo Paper): ▲ COMPRAR · valor · ▼ VENDER com 1 clique depois de
- * destravar; posição aberta com resultado ao vivo e ■ FECHAR. O tempo da operação é o do gráfico (15 min ou 1 h).
+ * destravar; posição aberta com resultado ao vivo e ■ FECHAR. O tempo da operação é o do gráfico (5 min, 15 min ou 1 h).
  *  - COMPRAR (LONG): ganha se o preço SUBIR.  VENDER (SHORT): ganha se o preço CAIR.
  */
 export function ManualEntryForm({
@@ -36,7 +38,7 @@ export function ManualEntryForm({
   events = [],
 }: {
   symbol: string;
-  interval: "15m" | "1h";
+  interval: "5m" | "15m" | "1h";
   control: ControlState | null;
   editable: boolean;
   events?: BotEvent[];
@@ -166,7 +168,7 @@ export function ManualEntryForm({
 
       <div style={{ display: "flex", gap: 10, flexWrap: "wrap", alignItems: "center", fontSize: 12, color: "var(--text-muted)" }}>
         <span>
-          Tempo: <strong style={{ color: "var(--text)" }}>{interval === "15m" ? "15 min" : "1 hora"}</strong> (o do gráfico)
+          Tempo: <strong style={{ color: "var(--text)" }}>{intervalLabel(interval)}</strong> (o do gráfico)
         </span>
         <label style={{ display: "inline-flex", gap: 4, alignItems: "center" }} title="Se o preço andar contra você mais que isto entre o clique e a execução, a ordem é recusada.">
           Tolerância
@@ -209,6 +211,17 @@ export function ManualEntryForm({
         )}
         <HelpLink section="comprar-vender" label="Comprar e vender" />
       </div>
+
+      <AutoEntryPanel
+        symbol={symbol}
+        interval={interval}
+        valueUsd={amount}
+        tolerancePct={tol}
+        token={admin.token}
+        editable={editable}
+        blocked={blocked}
+        paused={control?.halt === "pause"}
+      />
 
       {pos && p && (
         <div

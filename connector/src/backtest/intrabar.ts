@@ -2,7 +2,7 @@ import type { FuturesClient } from "../exchange/futures-client";
 import { checkRiskDistance } from "../signals/risk-distance";
 import type { Candle, Direction, StrategyDefinition, StrategySignal } from "../signals/types";
 import { INTERVAL_MS, loadClosedCandles } from "./data";
-import { DEFAULT_BACKTEST_CONFIG, evaluateEligibility, type BacktestConfig, type BacktestTrade, type EligibilityResult, type ExitReason } from "./engine";
+import { DEFAULT_BACKTEST_CONFIG, evaluateEligibility, rejectLuckyResults, type BacktestConfig, type BacktestTrade, type EligibilityResult, type ExitReason } from "./engine";
 
 /**
  * ENTRADA COM A VELA EM MOVIMENTO — teste com dados REAIS de 1 minuto da Binance.
@@ -18,7 +18,7 @@ import { DEFAULT_BACKTEST_CONFIG, evaluateEligibility, type BacktestConfig, type
  */
 
 /** Minutos já formados em que a vela em movimento é avaliada. */
-export const EARLY_CHECKPOINTS: Record<string, number[]> = { "15m": [5, 10], "1h": [20, 40] };
+export const EARLY_CHECKPOINTS: Record<string, number[]> = { "5m": [3], "15m": [5, 10], "1h": [20, 40] };
 const MIN = 60_000;
 
 /** Vela parcial a partir das velas de 1 min [start, start + minutes). Null se faltar algum minuto (sem inventar). */
@@ -186,7 +186,7 @@ export async function buildEarlyReport(
     days: params.days,
     checkpoints: EARLY_CHECKPOINTS,
     minuteCandles: minuteCount,
-    results,
+    results: rejectLuckyResults(results),
     combosTested: results.length,
   };
 }

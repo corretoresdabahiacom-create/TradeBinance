@@ -25,7 +25,7 @@ describe("operações agendadas e saída manual", () => {
   it("entrega ao robô só a partir de 30 s antes do horário; vence 2 min depois", async () => {
     const s = new InMemoryManualOrderStore();
     const now = 5_000_000;
-    const o = await s.add({ action: "open", symbol: "BTCUSDT", direction: "SHORT", valueUsd: 100, interval: "1h", refPrice: null, maxSlippagePct: 0.15, executeAt: now + 600_000, exitAt: null }, now);
+    const o = (await s.add({ action: "open", symbol: "BTCUSDT", direction: "SHORT", valueUsd: 100, interval: "1h", refPrice: null, maxSlippagePct: 0.15, executeAt: now + 600_000, exitAt: null }, now))!;
     expect(await s.pending(now)).toHaveLength(0);
     expect((await s.scheduled(now)).map((x) => x.id)).toEqual([o.id]);
     expect((await s.pending(now + 575_000)).map((x) => x.id)).toEqual([o.id]);

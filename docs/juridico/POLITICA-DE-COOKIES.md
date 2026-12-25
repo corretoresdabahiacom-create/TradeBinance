@@ -1,0 +1,2 @@
+# Política de Cookies (rascunho)
+O painel **não usa cookies** nem rastreadores/analytics. Guardamos no navegador, apenas para funcionar: preferências de tela (`localStorage`) e, se você digitar, a senha de leitura enquanto a aba estiver aberta (`sessionStorage`). Dispensa banner de consentimento enquanto for assim `[VALIDAR]`. Se algum dia adicionar analytics/cookies, atualizar esta política e pedir consentimento antes.

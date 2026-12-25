@@ -15,7 +15,7 @@ function harness(env: Record<string, string>, mode: "paper" | "testnet" | "live"
   const fetchImpl = (async (input: string, init?: RequestInit) => {
     const url = String(input);
     if (url.includes("/api/bot/control")) return new Response(JSON.stringify({ control: { halt: state.halt ?? "none", disconnect: false }, appSeenAt: state.appSeenAt }));
-    if (url.includes("/api/ingest/push-subscriptions")) return new Response(JSON.stringify({ subscriptions: [{ endpoint: "https://push.example/1", p256dh: "p", auth: "a" }] }));
+    if (url.includes("/api/ingest/push-subscriptions")) return new Response(JSON.stringify({ subscriptions: [{ endpoint: "https://fcm.googleapis.com/fcm/send/1", p256dh: "p", auth: "a" }] }));
     if (url.includes("/api/ingest/push-gone")) {
       gone.push(...(JSON.parse(String(init?.body)) as { endpoints: string[] }).endpoints);
       return new Response("{}");
@@ -150,7 +150,7 @@ describe("push e configuração", () => {
     const h = harness({}, "paper");
     h.setPushStatus(410);
     await h.notifier.dispatch({ level: "signal", title: "t", body: "b", tag: "y" }, true);
-    expect(h.gone).toEqual(["https://push.example/1"]);
+    expect(h.gone).toEqual(["https://fcm.googleapis.com/fcm/send/1"]);
   });
   it("chaves VAPID erradas desligam só o celular, não o Telegram", () => {
     const n = new Notifier(loadNotifyConfig({ TELEGRAM_BOT_TOKEN: "T", TELEGRAM_CHAT_ID: "1", VAPID_PUBLIC_KEY: "ruim", VAPID_PRIVATE_KEY: "ruim" }), "paper", null);
