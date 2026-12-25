@@ -22,4 +22,12 @@ describe("catálogo de sinais", () => {
     expect(rows.find((r) => r.ts === 20000)).toMatchObject({ traded: false, approved: false, resultUsd: null });
     expect(summary).toMatchObject({ signals: 2, preSignals: 1, approved: 1, traded: 1, wins: 1, losses: 0, resultUsd: 12.5 });
   });
+
+  it("recusas das IAs entram na lista para medir, mas não contam como sinal", () => {
+    const signal = { strategyId: "sr_candle", strategyName: "IA recusou", interval: "15m", direction: "LONG", entryReference: 2, stopLoss: 1.9, takeProfit: 2.2, candleCloseTime: 999 };
+    const { rows, summary } = buildCatalog([ev(1000, "ai_read", { ai: true, eligible: false, signal }), ev(2000, "ai_read", { errors: [] })]);
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({ kind: "refused", strategy: "IA recusou", traded: false });
+    expect(summary).toMatchObject({ signals: 0, preSignals: 0 });
+  });
 });

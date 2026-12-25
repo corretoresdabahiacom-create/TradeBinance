@@ -1,4 +1,5 @@
 import { averageTrueRange, mean } from "./indicators";
+import { priceLevels, reversalAt } from "./support-resistance";
 import type { Candle, Direction, StrategyContext, StrategyDefinition, StrategyId, StrategySignal } from "./types";
 
 /**
@@ -293,12 +294,66 @@ export const volatilitySqueeze: StrategyDefinition = {
   },
 };
 
+// ─────────────────────────────────────────────────────────────────────────
+// 6. Vela de reversão em suporte/resistência, a favor da tendência
+// ─────────────────────────────────────────────────────────────────────────
+/** Espaço mínimo (em R) até o próximo nível contrário: sem ele o alvo fica atrás de uma parede. */
+const MIN_ROOM_R = 1.2;
+
+export const srCandle: StrategyDefinition = {
+  id: "sr_candle",
+  name: "Vela em suporte/resistência",
+  lookback: 200,
+  description:
+    "Martelo, martelo invertido, enforcado, estrela cadente, engolfo, harami e outras velas de reversão tocando um suporte ou resistência já testado, na direção da tendência.",
+  detect(candles, ctx) {
+    if (candles.length < 60) return null;
+    const last = candles[candles.length - 1];
+    const atr = averageTrueRange(candles.slice(-30), 14);
+    if (atr <= 0) return null;
+    const trend = mean(candles.slice(-20).map((c) => c.close)) - mean(candles.slice(-50).map((c) => c.close));
+    const direction: Direction = trend >= 0 ? "LONG" : "SHORT";
+    const long = direction === "LONG";
+    const pattern = reversalAt(long ? "support" : "resistance", candles, atr);
+    if (!pattern) return null;
+
+    const levels = priceLevels(candles.slice(0, -1), atr);
+    const recent = candles.slice(-2);
+    const extreme = long ? Math.min(...recent.map((c) => c.low)) : Math.max(...recent.map((c) => c.high));
+    // Tocou o nível (até 0,3 ATR) e fechou do lado certo dele.
+    const level = levels.find((l) => (long ? extreme <= l.price + 0.3 * atr && last.close > l.price : extreme >= l.price - 0.3 * atr && last.close < l.price) && Math.abs(last.close - l.price) <= 1.5 * atr);
+    if (!level) return null;
+
+    const stop = long ? Math.min(extreme, level.price) - 0.25 * atr : Math.max(extreme, level.price) + 0.25 * atr;
+    const risk = Math.abs(last.close - stop);
+    const ahead = levels.filter((l) => l !== level && (long ? l.price > last.close : l.price < last.close)).map((l) => Math.abs(l.price - last.close));
+    const roomR = ahead.length ? Math.min(...ahead) / risk : Infinity;
+    if (roomR < MIN_ROOM_R) return null;
+
+    return makeSignal(
+      srCandle,
+      candles,
+      ctx,
+      direction,
+      stop,
+      2,
+      [
+        `${pattern} ${long ? "no suporte" : "na resistência"} de ${Number(level.price.toPrecision(6))}, região já testada ${level.touches} vezes.`,
+        `A favor da tendência de ${long ? "alta" : "baixa"} (média de 20 contra a de 50 velas).`,
+        roomR === Infinity ? "Sem nível conhecido à frente." : `Próximo nível a ${roomR.toFixed(1)}× o risco.`,
+      ],
+      { atr, touches: level.touches }
+    );
+  },
+};
+
 export const ALL_STRATEGIES: StrategyDefinition[] = [
   rangeBreakout,
   liquiditySweep,
   fundingExtreme,
   capitulationReversal,
   volatilitySqueeze,
+  srCandle,
 ];
 
 export function strategyById(id: string): StrategyDefinition | undefined {

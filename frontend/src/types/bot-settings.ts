@@ -1,7 +1,7 @@
 /** Espelho (só tipos) de connector/src/patterns/settings.ts — a validação de verdade fica no Worker. */
 export type ProfileId = "equilibrado" | "alta_assertividade";
 export type IndicatorId = "trend" | "rsi" | "volatility" | "volume" | "rangepos" | "funding";
-export type StrategyToggle = "range_breakout" | "liquidity_sweep" | "funding_extreme" | "capitulation_reversal" | "volatility_squeeze";
+export type StrategyToggle = "range_breakout" | "liquidity_sweep" | "funding_extreme" | "capitulation_reversal" | "volatility_squeeze" | "sr_candle";
 
 export interface PatternProfile {
   targetR: number;
@@ -63,6 +63,7 @@ export const STRATEGY_LABELS: Record<StrategyToggle, string> = {
   funding_extreme: "Funding extremo",
   capitulation_reversal: "Reversão por capitulação",
   volatility_squeeze: "Compressão de volatilidade",
+  sr_candle: "Vela em suporte/resistência",
 };
 
 export const PATTERN_LABELS: Record<string, string> = {
@@ -84,4 +85,5 @@ export const PATTERN_LABELS: Record<string, string> = {
   "strategy:funding_extreme": "Sinal: funding extremo",
   "strategy:capitulation_reversal": "Sinal: capitulação",
   "strategy:volatility_squeeze": "Sinal: compressão",
+  "strategy:sr_candle": "Sinal: vela em suporte/resistência",
 };

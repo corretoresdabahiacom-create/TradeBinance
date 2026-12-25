@@ -11,10 +11,12 @@ export interface Notice {
 }
 
 const nf = (d: number) => new Intl.NumberFormat("pt-BR", { minimumFractionDigits: d, maximumFractionDigits: d });
-const price = (v: unknown) => (typeof v === "number" && Number.isFinite(v) ? nf(2).format(v) : "—");
+const price = (v: unknown) => (typeof v === "number" && Number.isFinite(v) ? nf(Math.abs(v) >= 100 ? 2 : Math.abs(v) >= 1 ? 4 : 6).format(v) : "—");
 
 interface SignalData {
   strategyName?: string;
+  /** Leitor de mercado: a regra que encontrou a entrada. */
+  setupName?: string;
   direction?: "LONG" | "SHORT";
   symbol?: string;
   interval?: string;
@@ -36,7 +38,7 @@ export function signalNotice(e: BotEvent, signal: SignalData, validated: boolean
   const sym = signal.symbol ?? e.symbol;
   const lines = [
     `${ICON.signal} SINAL DE ${side}${validated ? "" : " (NÃO VALIDADO)"} — ${sym} ${signal.interval ?? ""}`.trim(),
-    signal.strategyName ?? "",
+    [signal.strategyName, signal.setupName].filter(Boolean).join(": "),
     `Entrada ref.: ${price(signal.entryReference)} · Stop: ${price(signal.stopLoss)} · Alvo: ${price(signal.takeProfit)}${typeof signal.rewardRisk === "number" ? ` (${nf(1).format(signal.rewardRisk)}R)` : ""}`,
   ];
   const m = signal.metrics;
@@ -44,7 +46,10 @@ export function signalNotice(e: BotEvent, signal: SignalData, validated: boolean
     lines.push(`Acerto histórico: ${nf(0).format(m.winRatePct)}% em ${m.samples} ocorrências`);
   }
   lines.push(`Modo: ${MODE_LABEL[e.mode]}`);
-  if (e.mode === "paper") lines.push("Operação: só simulada. Nada foi enviado à Binance.");
+  if (e.data?.ai) {
+    for (const o of (e.data.opinions ?? []) as Array<{ ai: string; reason: string }>) lines.push(`${o.ai}: ${o.reason}`);
+    lines.push("Só aviso: o robô não opera este sinal.");
+  } else if (e.mode === "paper") lines.push("Operação: só simulada. Nada foi enviado à Binance.");
   else if (auto === true) lines.push("Operação: o robô vai tentar entrar sozinho (sujeito às travas de risco).");
   else if (auto === false) lines.push("Operação: só aviso. Se quiser entrar, faça à mão na Binance.");
   lines.push("Não é recomendação de investimento.");

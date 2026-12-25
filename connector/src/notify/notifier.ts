@@ -106,8 +106,13 @@ export class Notifier {
 
   private noticeFor(e: BotEvent): Notice | null {
     if (e.type === "pattern_signal" || e.type === "signal") {
-      const d = e.data as { signal?: { interval?: string; direction?: string }; eligible?: boolean; validated?: boolean; willTrade?: boolean } | undefined;
+      const d = e.data as { signal?: { interval?: string; direction?: string }; eligible?: boolean; validated?: boolean; willTrade?: boolean; ai?: boolean } | undefined;
       const sig = d?.signal;
+      if (sig && d?.ai) {
+        // Leitor de mercado: você ligou o botão para receber estes avisos, então os filtros do robô não se aplicam.
+        const n = signalNotice(e, sig as never, false, false);
+        return this.firstTime(n.tag) ? n : null;
+      }
       if (!sig || !this.cfg.intervals.includes(sig.interval ?? "")) return null;
       const validated = e.type === "pattern_signal" ? d?.validated !== false : d?.eligible === true;
       if (!validated && !this.cfg.includeUnvalidated) return null;

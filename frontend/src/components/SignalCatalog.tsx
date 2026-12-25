@@ -3,7 +3,7 @@ import { apiRequest, errorText } from "../lib/api";
 import { usePolling } from "../hooks/usePolling";
 import type { BotEvent } from "../hooks/useBotEvents";
 import { buildCatalog } from "../lib/signal-catalog";
-import { fmtDateTime, fmtNum } from "../lib/format";
+import { fmtDateTime, fmtNum, fmtQuote } from "../lib/format";
 import { fetchHistory } from "../lib/binance-history";
 import { forwardTest, MIN_CONCLUSIVE, type ForwardGroup } from "../lib/forward-test";
 import { CHART_INTERVALS, type ChartCandle } from "../lib/chart-overlays";
@@ -42,7 +42,7 @@ export function SignalCatalog() {
       const { from: f, to: t } = range(preset, from, to, Date.now());
       return apiRequest<{ events: BotEvent[] }>("/api/bot/events", {
         signal,
-        params: { from: f, to: t, limit: 500, types: "signal,pre_signal,position_opened,position_closed" },
+        params: { from: f, to: t, limit: 500, types: "signal,pre_signal,ai_read,position_opened,position_closed" },
       }).then((b) => b.events);
     },
     60_000,
@@ -57,7 +57,7 @@ export function SignalCatalog() {
     setFwBusy(true);
     setFwError(null);
     try {
-      const signals = cat.rows.filter((x) => x.kind === "signal");
+      const signals = cat.rows.filter((x) => x.kind !== "pre_signal");
       const since = Math.min(...signals.map((x) => x.ts));
       const candles = new Map<string, ChartCandle[]>();
       for (const x of signals) {
@@ -124,7 +124,7 @@ export function SignalCatalog() {
         </div>
       )}
       <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center", fontSize: 12 }}>
-        <button type="button" className="btn" onClick={() => void runForward()} disabled={fwBusy || cat.summary.signals === 0}>
+        <button type="button" className="btn" onClick={() => void runForward()} disabled={fwBusy || !cat.rows.some((x) => x.kind !== "pre_signal")}>
           {fwBusy ? "Medindo…" : "Medir o que cada sinal teria dado"}
         </button>
         <span style={{ color: "var(--text-muted)" }}>Teste em frente com velas reais da Binance: inclui os sinais que o robô não operou.</span>
@@ -202,9 +202,9 @@ export function SignalCatalog() {
                   </td>
                   <td style={{ ...td, whiteSpace: "normal" }}>{x.strategy}</td>
                   <td style={{ ...td, color: x.direction === "LONG" ? "var(--bullish)" : "var(--bearish)", fontWeight: 600 }}>{x.direction === "LONG" ? "▲ compra" : "▼ venda"}</td>
-                  <td style={td}>{x.entry === null ? "—" : fmtNum(x.entry, 1, 0)}</td>
-                  <td style={td}>{x.stop === null ? "—" : fmtNum(x.stop, 1, 0)}</td>
-                  <td style={td}>{x.target === null ? "—" : fmtNum(x.target, 1, 0)}</td>
+                  <td style={td}>{x.entry === null ? "—" : fmtQuote(x.entry)}</td>
+                  <td style={td}>{x.stop === null ? "—" : fmtQuote(x.stop)}</td>
+                  <td style={td}>{x.target === null ? "—" : fmtQuote(x.target)}</td>
                   <td style={td}>{x.approved ? "sim" : "não"}</td>
                   <td style={td}>{x.traded ? "sim" : "não"}</td>
                   <td style={{ ...td, color: (x.resultUsd ?? 0) > 0 ? "var(--bullish)" : (x.resultUsd ?? 0) < 0 ? "var(--bearish)" : undefined }}>

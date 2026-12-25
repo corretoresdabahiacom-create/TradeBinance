@@ -34,7 +34,7 @@ export interface FeatureSeries {
   buckets: Array<ContextBuckets | null>;
 }
 
-function emaSeries(values: number[], period: number): number[] {
+export function emaSeries(values: number[], period: number): number[] {
   const k = 2 / (period + 1);
   const out: number[] = [];
   let prev = values[0] ?? 0;

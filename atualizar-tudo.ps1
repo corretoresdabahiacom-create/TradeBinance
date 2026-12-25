@@ -18,7 +18,7 @@ Expand-Archive $Zip -DestinationPath $tmp -Force
 $src = Join-Path $tmp "market-analysis-platform"
 $must = @("frontend\src\components\ManualEntryForm.tsx", "frontend\src\components\CandleChart.tsx", "frontend\src\hooks\useLiveCandles.ts",
   "frontend\src\components\ThemeToggle.tsx", "frontend\src\components\DemoAccountCard.tsx", "worker\src\lib\manual-orders.ts",
-  "worker\src\lib\paper-account.ts", "connector\src\bot\manual-entry.ts", "worker\src\__tests__\binance-proxy.test.ts", "connector\src\bot\latency.ts", "connector\src\backtest\intrabar.ts", "frontend\src\components\RobotOperationPanel.tsx", "frontend\src\components\SignalCatalog.tsx", "frontend\src\components\CatalogScheduler.tsx", "frontend\src\lib\time-catalog.ts", "frontend\src\components\LatencyPanel.tsx", "connector\src\bot\paper-account.ts", "frontend\src\components\AutoEntryPanel.tsx", "worker\src\lib\auto-entry.ts", "connector\src\bot\auto-entry.ts", "worker\src\lib\security.ts", "worker\src\__tests__\security.test.ts", "frontend\public\theme-init.js", "docs\SEGURANCA.md", "connector\src\backtest\multiple-testing.ts", "frontend\src\lib\multiple-testing.ts", "frontend\src\lib\forward-test.ts")
+  "worker\src\lib\paper-account.ts", "connector\src\bot\manual-entry.ts", "worker\src\__tests__\binance-proxy.test.ts", "connector\src\bot\latency.ts", "connector\src\backtest\intrabar.ts", "frontend\src\components\RobotOperationPanel.tsx", "frontend\src\components\SignalCatalog.tsx", "frontend\src\components\CatalogScheduler.tsx", "frontend\src\lib\time-catalog.ts", "frontend\src\components\LatencyPanel.tsx", "connector\src\bot\paper-account.ts", "frontend\src\components\AutoEntryPanel.tsx", "worker\src\lib\auto-entry.ts", "connector\src\bot\auto-entry.ts", "worker\src\lib\security.ts", "worker\src\__tests__\security.test.ts", "frontend\public\theme-init.js", "docs\SEGURANCA.md", "connector\src\backtest\multiple-testing.ts", "frontend\src\lib\multiple-testing.ts", "frontend\src\lib\forward-test.ts", "connector\src\ai\watcher.ts", "worker\src\lib\ai-watch.ts", "frontend\src\components\AiReaderPanel.tsx")
 foreach ($m in $must) { if (-not (Test-Path (Join-Path $src $m))) { throw "Zip antigo ou errado: falta $m" } }
 Write-Host "Conteúdo do zip conferido." -ForegroundColor Green
 
@@ -33,7 +33,7 @@ foreach ($m in $must) { if (-not (Test-Path $m)) { throw "Cópia falhou: falta $
 Write-Host "Arquivos copiados para $Repo." -ForegroundColor Green
 
 git add -A
-git commit -m "Teste de invasao: fecha adivinhacao de senha, cota do banco, CSRF e corrida de ordens; correcao por multiplos testes"
+git commit -m "Leitor de mercado com IA (Claude e ChatGPT), velas em suporte e resistencia, painel reorganizado"
 git push
 if ($LASTEXITCODE -ne 0) { throw "git push falhou" }
 Write-Host "GitHub atualizado (o Railway publica o robô sozinho)." -ForegroundColor Green
@@ -50,19 +50,22 @@ $env:VITE_WORKER_URL = "https://trade-binance-worker.corretoresdabahia-com.worke
 npm run build
 npx wrangler pages deploy dist --project-name painel-sinais-ba --branch main
 if ($LASTEXITCODE -ne 0) { throw "deploy do painel falhou" }
-# Sem READ_TOKEN qualquer pessoa com o endereco do Worker ve posicoes e saldo, e pode gastar a cota diaria do banco.
+# READ_TOKEN: sem ele qualquer pessoa ve posicoes e saldo e pode gastar a cota diaria do banco.
+# ADMIN_TOKEN: sem ele os botoes do painel (inclusive "Ler o mercado agora") ficam desligados.
 Set-Location "$Repo\worker"
 $segredos = npx wrangler secret list | Out-String
-if ($LASTEXITCODE -eq 0 -and $segredos -notmatch 'READ_TOKEN') {
-  $r = Read-Host "O painel esta ABERTO para qualquer pessoa. Criar a senha de leitura agora? (S/n)"
-  if ($r -notmatch '^\s*n') {
+if ($LASTEXITCODE -eq 0) {
+  foreach ($s in @(@("READ_TOKEN", "senha de LEITURA, pedida ao abrir o painel"), @("ADMIN_TOKEN", "senha de ADMINISTRADOR, usada em Destravar"))) {
+    $nome = $s[0]; $uso = $s[1]
+    if ($segredos -match $nome) { continue }
+    $r = Read-Host "Falta $nome ($uso). Criar agora? (S/n)"
+    if ($r -match '^\s*n') { continue }
     $b = New-Object byte[] 24
     [Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($b)
     $senha = [Convert]::ToBase64String($b)
-    $senha | npx wrangler secret put READ_TOKEN
-    if ($LASTEXITCODE -ne 0) { throw "nao consegui gravar o READ_TOKEN" }
-    Write-Host "SENHA DE LEITURA (guarde agora, nao aparece de novo): $senha" -ForegroundColor Yellow
-    Write-Host "O painel vai pedir essa senha ao abrir. O robo nao precisa dela." -ForegroundColor Yellow
+    $senha | npx wrangler secret put $nome
+    if ($LASTEXITCODE -ne 0) { throw "nao consegui gravar o $nome" }
+    Write-Host "$nome ($uso) - guarde agora, nao aparece de novo: $senha" -ForegroundColor Yellow
   }
 }
 Set-Location $Repo

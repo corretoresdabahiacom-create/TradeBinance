@@ -407,6 +407,11 @@ export class TradingBot {
   }
 
   /** Estado atual do controle (o conector de mercado usa para parar a coleta junto). */
+  /** Leitor de mercado pedido no painel (só sinaliza; não passa pelo robô). */
+  get aiWatch() {
+    return this.controlSource?.aiWatch ?? null;
+  }
+
   get controlState(): ControlState {
     return this.control;
   }

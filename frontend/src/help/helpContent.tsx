@@ -431,6 +431,7 @@ export const HELP_SECTIONS: Array<HelpSection & { group: (typeof HELP_GROUPS)[nu
             ["Funding extremo", "Funding muito alto ou baixo com confirmação de preço contrária à multidão."],
             ["Reversão por capitulação", "Sequência forte de candles na mesma direção seguida de reação."],
             ["Compressão de volatilidade", "Rompimento depois de um período de volatilidade muito baixa."],
+            ["Vela em suporte/resistência", "Martelo, martelo invertido, enforcado, estrela cadente, engolfo, harami e outras velas de reversão num nível já testado, a favor da tendência."],
           ]}
         />
 
@@ -856,6 +857,34 @@ export const HELP_SECTIONS: Array<HelpSection & { group: (typeof HELP_GROUPS)[nu
           <strong>Comparação de preço:</strong> antes de entrar o robô compara o preço atual com o do sinal — se já andou mais de 0,3R a favor
           (entrada atrasada) ou 0,5R contra, não entra. Na saída ele compara o executado com o stop/alvo e mostra o escorregamento em
           “Tempos medidos”.
+        </p>
+      </>
+    ),
+  },
+  {
+    id: "leitor-ia",
+    group: "Robô",
+    title: "Leitor de mercado com IA (Claude e ChatGPT)",
+    keywords: "ia inteligencia artificial claude chatgpt openai leitor mercado pares segundo plano sinal proxima vela suporte resistencia martelo",
+    body: (
+      <>
+        <p>
+          <strong>Ler o mercado agora</strong> pede ao robô no Railway que leia a Binance Futures inteira. Funciona com o painel fechado, até você
+          clicar em Parar leitor ou PARAR TUDO.
+        </p>
+        <ol>
+          <li>Separa os pares mais negociados (cripto e também ouro, petróleo e outros que a Binance lista) e calcula tendência, RSI, suporte, resistência e custo.</li>
+          <li>As IAs escolhem até 8 pares para acompanhar. A escolha é refeita a cada 6 horas ou quando você clica de novo.</li>
+          <li>A cada vela fechada, as regras do robô procuram uma entrada nesses pares: vela de reversão em suporte ou resistência primeiro, depois as outras estratégias.</li>
+          <li>Achando uma, as IAs recebem as velas reais dos dois tempos e dizem se concordam. O sinal só sai quando todas as que responderam concordam.</li>
+        </ol>
+        <p>
+          O sinal aparece no painel e chega pelos avisos do celular, Telegram ou WhatsApp. O robô não opera esse sinal: a decisão é sua. A
+          <strong> nota</strong> de cada par mede custo, tendência e liquidez, não chance de acerto.
+        </p>
+        <p>
+          <strong>As IAs acertam?</strong> Ninguém sabe antes de medir. Confirmados e recusados ficam gravados antes de o resultado existir; em Sinais
+          catalogados, “Medir o que cada sinal teria dado” compara os dois com velas reais. A conclusão só sai com 300 operações encerradas.
         </p>
       </>
     ),
@@ -1436,6 +1465,8 @@ LIVE_TRADING_CONFIRM=EU_ENTENDO_QUE_E_DINHEIRO_REAL`}</Cmd>
           [<C key="6">LIVE_TRADING_CONFIRM</C>, "Frase obrigatória para o modo real."],
           [<C key="7">BINANCE_API_KEY / SECRET</C>, "Chaves da conta real (modo Real; na testnet servem se não houver as chaves próprias)."],
           [<C key="7b">BINANCE_TESTNET_API_KEY / SECRET</C>, "Chaves da testnet (modo Testnet). Opcionais: sem elas vale BINANCE_API_KEY/SECRET."],
+          [<C key="7c">ANTHROPIC_API_KEY / OPENAI_API_KEY</C>, "Chaves da Claude e do ChatGPT para o Leitor de mercado. Ficam só no Railway; cada análise é cobrada na sua conta."],
+          [<C key="7d">AI_MAX_PER_DAY</C>, "Teto de análises das IAs por dia (padrão 40)."],
           [<C key="8">BOT_SYMBOLS</C>, "Ativos que o robô analisa (separados por vírgula)."],
           [<C key="9">BOT_INTERVALS</C>, "Tempos gráficos (ex.: 15m,1h)."],
           [<C key="10">BOT_STRATEGIES</C>, "Vazio = todas as 5 estratégias."],

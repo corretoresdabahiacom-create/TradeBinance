@@ -17,6 +17,8 @@ import { AwaySummary } from "../components/AwaySummary";
 import { AdminLock } from "../components/AdminLock";
 import { ThemeToggle } from "../components/ThemeToggle";
 import { InstallButton } from "../components/InstallButton";
+import { AiReaderPanel } from "../components/AiReaderPanel";
+import { AccordionSection } from "../components/AccordionSection";
 import { AlertsPanel } from "../components/AlertsPanel";
 import { usePresence } from "../hooks/usePresence";
 import { useAlertIcon } from "../hooks/useAlertIcon";
@@ -119,7 +121,19 @@ export function MarketDashboardPage({ symbol = "BTCUSDT" }: MarketDashboardPageP
           />
         </SectionBoundary>
 
-        <SectionBoundary name="gráfico e operação">
+        <SectionBoundary name="leitor de mercado com IA">
+          <AiReaderPanel editable={botControl.editable} robotOnline={botControl.bots.length > 0} />
+        </SectionBoundary>
+
+        <SectionBoundary name="avisos">
+          <AlertsPanel />
+        </SectionBoundary>
+
+        <SectionBoundary name="alertas do robô">
+          <BotCriticalBanner events={botEvents} />
+        </SectionBoundary>
+
+        <AccordionSection title={`Gráfico ${symbol} e entrada manual`} helpId="grafico-entrada-manual">
           <CandleChart
             symbol={symbol}
             events={botEvents}
@@ -128,7 +142,7 @@ export function MarketDashboardPage({ symbol = "BTCUSDT" }: MarketDashboardPageP
               <ManualEntryForm symbol={symbol} interval={interval} control={botControl.control} editable={botControl.editable} events={botEvents ?? []} />
             )}
           />
-        </SectionBoundary>
+        </AccordionSection>
 
         <SectionBoundary name="catalogar e agendar">
           <CatalogScheduler symbol={symbol} control={botControl.control} editable={botControl.editable} />
@@ -140,16 +154,8 @@ export function MarketDashboardPage({ symbol = "BTCUSDT" }: MarketDashboardPageP
           </SectionBoundary>
         )}
 
-        <SectionBoundary name="avisos">
-          <AlertsPanel />
-        </SectionBoundary>
-
         <SectionBoundary name="resumo do que aconteceu fora">
           <AwaySummary events={botEvents ?? []} loaded={botEvents !== null} />
-        </SectionBoundary>
-
-        <SectionBoundary name="alertas do robô">
-          <BotCriticalBanner events={botEvents} />
         </SectionBoundary>
 
         <SectionBoundary name="resumo">

@@ -2,7 +2,8 @@ import type { BotEvent } from "../hooks/useBotEvents";
 
 export interface CatalogRow {
   ts: number;
-  kind: "signal" | "pre_signal";
+  /** "refused" = oportunidade que as IAs recusaram: não é sinal, mas é medida para saber se a recusa ajudou. */
+  kind: "signal" | "pre_signal" | "refused";
   symbol: string;
   interval: string;
   strategy: string;
@@ -41,18 +42,18 @@ export function buildCatalog(events: BotEvent[]): { rows: CatalogRow[]; summary:
   const closed = asc.filter((e) => e.type === "position_closed");
   const rows: CatalogRow[] = [];
   for (const e of asc) {
-    if (e.type !== "signal" && e.type !== "pre_signal") continue;
+    if (e.type !== "signal" && e.type !== "pre_signal" && e.type !== "ai_read") continue;
     const d = (e.data ?? {}) as Record<string, unknown>;
-    const s = (e.type === "signal" ? d.signal : d) as Record<string, unknown> | undefined;
+    const s = (e.type === "pre_signal" ? d : d.signal) as Record<string, unknown> | undefined;
     if (!s) continue;
     const direction = s.direction === "LONG" || s.direction === "SHORT" ? s.direction : null;
     if (!direction) continue;
     const interval = String(s.interval ?? "");
-    const strategy = String(e.type === "signal" ? s.strategyName ?? s.strategyId ?? "estratégia" : `Pré-sinal: ${s.strategyName ?? s.strategyId ?? "regra"}`);
+    const strategy = String(e.type !== "pre_signal" ? s.strategyName ?? s.strategyId ?? "estratégia" : `Pré-sinal: ${s.strategyName ?? s.strategyId ?? "regra"}`);
     let traded = false;
     let resultUsd: number | null = null;
     let exitReason: string | null = null;
-    if (e.type === "signal") {
+    if (e.type === "signal" && d.ai !== true) {
       const closeTime = num(s.candleCloseTime);
       const op = opened.find((o) => {
         const p = ((o.data ?? {}) as Record<string, unknown>).position as Record<string, unknown> | undefined;
@@ -70,7 +71,7 @@ export function buildCatalog(events: BotEvent[]): { rows: CatalogRow[]; summary:
     }
     rows.push({
       ts: e.ts,
-      kind: e.type,
+      kind: e.type === "ai_read" ? "refused" : e.type,
       symbol: e.symbol,
       interval,
       strategy,
@@ -78,7 +79,7 @@ export function buildCatalog(events: BotEvent[]): { rows: CatalogRow[]; summary:
       entry: num(s.entryReference ?? s.price),
       stop: num(s.stopLoss),
       target: num(s.takeProfit),
-      approved: e.type === "signal" ? d.eligible === true : d.validated === true,
+      approved: e.type === "pre_signal" ? d.validated === true : d.eligible === true,
       traded,
       resultUsd,
       exitReason,
@@ -99,7 +100,7 @@ export function buildCatalog(events: BotEvent[]): { rows: CatalogRow[]; summary:
     rows,
     summary: {
       signals: sig.length,
-      preSignals: rows.length - sig.length,
+      preSignals: rows.filter((r) => r.kind === "pre_signal").length,
       approved: sig.filter((r) => r.approved).length,
       traded: sig.filter((r) => r.traded).length,
       wins: sig.filter((r) => (r.resultUsd ?? 0) > 0).length,

@@ -18,6 +18,7 @@ import {
 import { D1PushStore, InMemoryPushStore, validateSubscription, type PushStore } from "./lib/push-store";
 import { D1ControlStore, InMemoryControlStore, validateControl, type ControlStore } from "./lib/bot-control";
 import { D1ManualOrderStore, InMemoryManualOrderStore, MAX_SCHEDULED, validateNewOrder, validateResult, type ManualOrder, type ManualOrderStore } from "./lib/manual-orders";
+import { D1AiWatchStore, InMemoryAiWatchStore, validateAiWatch, type AiWatchStore } from "./lib/ai-watch";
 import { D1AutoEntryStore, InMemoryAutoEntryStore, validateAutoEntry, type AutoEntryStore } from "./lib/auto-entry";
 import { D1PaperAccountStore, InMemoryPaperAccountStore, freshPaperAccount, validatePaperAccount, type PaperAccountStore } from "./lib/paper-account";
 import { D1BotStatusStore, InMemoryBotStatusStore, validateStatus, type BotStatusStore } from "./lib/bot-status";
@@ -83,7 +84,7 @@ export interface Env {
 // IMPORTANTE: o arquivo principal do Worker só pode exportar o handler
 // (export default). Qualquer outro export (constante, função) faz o
 // runtime da Cloudflare recusar o Worker ao iniciar.
-const WORKER_VERSION = "2026.10.06";
+const WORKER_VERSION = "2026.12.25";
 
 const RATE_LIMIT_WINDOW_MS = 60_000;
 const RATE_LIMIT_MAX_REQUESTS = 120;
@@ -130,6 +131,7 @@ interface Stores {
   paper: PaperAccountStore;
   orders: ManualOrderStore;
   auto: AutoEntryStore;
+  ai: AiWatchStore;
   guard: AuthGuardStore;
   audit: AuditStore;
   persistent: boolean;
@@ -148,6 +150,7 @@ const memory: Stores = {
   paper: new InMemoryPaperAccountStore(),
   orders: new InMemoryManualOrderStore(),
   auto: new InMemoryAutoEntryStore(),
+  ai: new InMemoryAiWatchStore(),
   guard: new InMemoryAuthGuard(),
   audit: new InMemoryAuditStore(),
   persistent: false,
@@ -178,6 +181,7 @@ function getStores(env: Env, url: URL): Stores | null {
       paper: new D1PaperAccountStore(db),
       orders: new D1ManualOrderStore(db),
       auto: new D1AutoEntryStore(db),
+      ai: new D1AiWatchStore(db),
       guard: new D1AuthGuard(db),
       audit: new D1AuditStore(db),
       persistent: true,
@@ -705,7 +709,8 @@ async function handleControlGet(ctx: Ctx): Promise<Response> {
   // autoEntry: programador de entrada pela seta (só chega ao robô quando o Paper pode operar).
   const auto = await ctx.stores.auto.get().catch(() => null);
   const autoEntry = paperOn && auto?.config.enabled ? auto.config : null;
-  return json({ control, updatedAt, editable: adminEnabled(ctx.env), appSeenAt, bots, orders, nextOrderAt, autoEntry });
+  const ai = control.stopAll ? null : await ctx.stores.ai.get().catch(() => null);
+  return json({ control, updatedAt, editable: adminEnabled(ctx.env), appSeenAt, bots, orders, nextOrderAt, autoEntry, aiWatch: ai?.enabled ? ai : null });
 }
 
 async function orderGate(ctx: Ctx): Promise<Response | null> {
@@ -810,6 +815,19 @@ async function handleAutoEntryPut(ctx: Ctx): Promise<Response> {
   return json({ config: v.config, updatedAt: now });
 }
 
+/** Liga/desliga o leitor de mercado com IA; cada clique em "Ler agora" passa por aqui. Só sinaliza, nunca opera. */
+async function handleAiWatchPut(ctx: Ctx): Promise<Response> {
+  const denied = await orderGate(ctx);
+  if (denied) return denied;
+  const parsed = await readJson(ctx.request);
+  if (!parsed.ok) return parsed.resp;
+  const config = validateAiWatch((parsed.body as { config?: unknown } | null)?.config, Date.now());
+  if (!config) return json({ error: "Pedido inválido: informe ligado/desligado e o tempo (15m ou 1h)." }, 400);
+  if (config.enabled && (await ctx.stores.control.get()).control.stopAll) return json({ error: "Tudo está parado (PARAR TUDO). Use Religar tudo primeiro." }, 409);
+  await ctx.stores.ai.put(config);
+  return json({ config });
+}
+
 async function handleOrdersList(ctx: Ctx): Promise<Response> {
   const now = Date.now();
   const [recent, scheduled] = [await ctx.stores.orders.recent(15), await ctx.stores.orders.scheduled(now)];
@@ -903,6 +921,10 @@ async function handleControlPut(ctx: Ctx): Promise<Response> {
   await ctx.stores.control.put(v.control, now);
   ctx.auditNote = `modo=${v.control.mode ?? "paper"} pausa=${v.control.halt} pararTudo=${v.control.stopAll ? "sim" : "nao"} desconectar=${v.control.disconnect ? "sim" : "nao"}`;
   // PARAR TUDO / emergência / desconectar desligam o programador de entrada: depois, só o usuário ativa de novo.
+  if (v.control.stopAll) {
+    const ai = await ctx.stores.ai.get().catch(() => null);
+    if (ai?.enabled) await ctx.stores.ai.put({ ...ai, enabled: false });
+  }
   if (v.control.stopAll || v.control.disconnect || v.control.halt === "emergency" || (v.control.mode ?? "paper") !== "paper") {
     const auto = await ctx.stores.auto.get();
     if (auto.config.enabled) await ctx.stores.auto.put({ ...auto.config, enabled: false }, now);
@@ -1045,6 +1067,10 @@ const ROUTES: Route[] = [
   {
     pattern: /^\/api\/bot\/auto-entry$/,
     methods: { GET: { access: "read", handler: (c) => handleAutoEntryGet(c) }, PUT: { access: "public", handler: (c) => handleAutoEntryPut(c) } },
+  },
+  {
+    pattern: /^\/api\/bot\/ai-watch$/,
+    methods: { GET: { access: "read", handler: async (c) => json({ config: await c.stores.ai.get() }) }, PUT: { access: "public", handler: (c) => handleAiWatchPut(c) } },
   },
   { pattern: /^\/api\/bot\/paper-orders$/, methods: { GET: { access: "read", handler: (c) => handleOrdersList(c) } } },
   { pattern: /^\/api\/ingest\/paper-orders\/result$/, methods: { POST: { access: "ingest", handler: (c) => handleOrderResult(c) } } },

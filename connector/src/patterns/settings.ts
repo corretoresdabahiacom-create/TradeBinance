@@ -37,7 +37,8 @@ export type StrategyToggle =
   | "liquidity_sweep"
   | "funding_extreme"
   | "capitulation_reversal"
-  | "volatility_squeeze";
+  | "volatility_squeeze"
+  | "sr_candle";
 
 export interface BotSettings {
   version: 1;
@@ -104,7 +105,7 @@ export const DEFAULT_SETTINGS: BotSettings = {
     equilibrado: { targetR: 1.0, minWinRatePct: 70, minSamples: 30 },
     alta_assertividade: { targetR: 0.75, minWinRatePct: 70, minSamples: 30 },
   },
-  strategies: ["range_breakout", "liquidity_sweep", "funding_extreme", "capitulation_reversal", "volatility_squeeze"],
+  strategies: ["range_breakout", "liquidity_sweep", "funding_extreme", "capitulation_reversal", "volatility_squeeze", "sr_candle"],
   operation: DEFAULT_OPERATION,
 };
 

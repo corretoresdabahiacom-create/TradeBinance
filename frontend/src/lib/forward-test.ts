@@ -34,14 +34,16 @@ export interface ForwardGroup {
 export function forwardTest(rows: CatalogRow[], candlesOf: (symbol: string, interval: string) => ChartCandle[]): ForwardGroup[] {
   const groups = new Map<string, { g: ForwardGroup; rs: number[]; busyUntil: number }>();
   for (const s of [...rows].sort((a, b) => a.ts - b.ts)) {
-    if (s.kind !== "signal" || s.entry === null || s.stop === null || s.target === null) continue;
+    if (s.kind === "pre_signal" || s.entry === null || s.stop === null || s.target === null) continue;
     const long = s.direction === "LONG";
     const risk = long ? s.entry - s.stop : s.stop - s.entry;
     if (!(risk > 0)) continue;
-    const key = `${s.symbol}|${s.interval}|${s.strategy}|${s.approved}`;
+    // As IAs acompanham pares que mudam a cada leitura: juntos, um por vez, senão nenhum par chega a uma amostra útil.
+    const symbol = s.strategy.startsWith("IA ") ? "todos os pares" : s.symbol;
+    const key = `${symbol}|${s.interval}|${s.strategy}|${s.approved}`;
     let st = groups.get(key);
     if (!st) {
-      const g: ForwardGroup = { strategy: s.strategy, symbol: s.symbol, interval: s.interval, approved: s.approved, n: 0, open: 0, wins: 0, avgR: null, totalR: 0, pValue: 1, verdict: "coletando" };
+      const g: ForwardGroup = { strategy: s.strategy, symbol, interval: s.interval, approved: s.approved, n: 0, open: 0, wins: 0, avgR: null, totalR: 0, pValue: 1, verdict: "coletando" };
       groups.set(key, (st = { g, rs: [], busyUntil: 0 }));
     }
     if (s.ts < st.busyUntil) continue;

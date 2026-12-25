@@ -19,6 +19,9 @@ import { TradingBot } from "./bot/bot";
 import { latency } from "./bot/latency";
 import { Notifier } from "./notify/notifier";
 import { loadNotifyConfig } from "./notify/config";
+import { loadProviders } from "./ai/providers";
+import { AiWatcher } from "./ai/watcher";
+import { FuturesClient, FUTURES_PROD_URL } from "./exchange/futures-client";
 
 const SYMBOL = (process.env.SYMBOL ?? "BTCUSDT").toUpperCase();
 const WORKER_URL = process.env.WORKER_URL ?? "http://localhost:8787";
@@ -443,6 +446,8 @@ async function postStatus(): Promise<void> {
   }
 }
 
+const aiWatcher = new AiWatcher(new FuturesClient({ baseUrl: FUTURES_PROD_URL }), loadProviders(), Math.max(1, Number(process.env.AI_MAX_PER_DAY) || 40));
+
 let reconciling = false;
 /**
  * A cada 5 s: aplica o PARAR TUDO à coleta de mercado e, SÓ com tudo parado, troca o robô de
@@ -468,6 +473,8 @@ async function reconcileRuntime(): Promise<void> {
     }
     const c = currentControl();
     setCollectorActive(!c.stopAll);
+    const ev = botEvents;
+    if (bot && ev) void aiWatcher.tick(c.stopAll ? null : bot.aiWatch, (...a) => ev.emit(...a));
     // Parado, os avisos periódicos (presença/ausência) também calam; os avisos de eventos continuam.
     if (notifier) {
       if (c.stopAll) notifier.stop();

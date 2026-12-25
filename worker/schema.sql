@@ -183,3 +183,11 @@ CREATE TABLE IF NOT EXISTS audit_log (
   detail TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_audit_log_ts ON audit_log (ts);
+
+-- Leitor de mercado com IA: ligado/desligado, tempo e horário do último pedido de leitura.
+CREATE TABLE IF NOT EXISTS ai_watch (
+  id INTEGER PRIMARY KEY CHECK (id = 1),
+  enabled INTEGER NOT NULL,
+  tf TEXT NOT NULL,
+  scan_at INTEGER NOT NULL
+);

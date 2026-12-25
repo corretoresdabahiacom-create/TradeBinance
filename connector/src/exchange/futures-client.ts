@@ -229,6 +229,12 @@ export class FuturesClient {
     return this.request("GET", "/fapi/v1/exchangeInfo", {}, false);
   }
 
+  /** Resumo de 24 h de TODOS os pares (uma chamada pesada: só na leitura do mercado). */
+  async tickers24h(): Promise<Array<{ symbol: string; quoteVolume: number; changePct: number }>> {
+    const rows = await this.request<Array<{ symbol: string; quoteVolume: string; priceChangePercent: string }>>("GET", "/fapi/v1/ticker/24hr", {}, false);
+    return rows.map((r) => ({ symbol: r.symbol, quoteVolume: Number(r.quoteVolume), changePct: Number(r.priceChangePercent) }));
+  }
+
   async klines(symbol: string, interval: string, limit = 500, startTime?: number, endTime?: number): Promise<RawKline[]> {
     const rows = await this.request<unknown[][]>(
       "GET",

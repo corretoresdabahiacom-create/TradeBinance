@@ -16,6 +16,7 @@ export type StrategyId =
   | "funding_extreme"
   | "capitulation_reversal"
   | "volatility_squeeze"
+  | "sr_candle"
   /** Sinal da memória de padrões (src/patterns): padrão repetido com histórico aprovado. */
   | "pattern_memory"
   /** Entrada manual do usuário na conta demo (Paper). */

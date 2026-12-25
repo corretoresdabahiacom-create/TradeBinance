@@ -121,6 +121,7 @@ const STRATEGY_CODE: Record<StrategyId, string> = {
   funding_extreme: "fe",
   capitulation_reversal: "cr",
   volatility_squeeze: "vs",
+  sr_candle: "sr",
   pattern_memory: "pm",
   manual: "mn",
 };

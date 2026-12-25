@@ -1,3 +1,4 @@
+import { parseAiWatch, type AiWatchConfig } from "../ai/watcher";
 import { logger } from "../logger";
 
 /**
@@ -56,6 +57,9 @@ export class ControlSource {
   /** Programador de entrada pela seta (null = desativado ou o Paper não pode operar). */
   autoEntry: AutoEntryRequest | null = null;
 
+  /** Leitor de mercado com as IAs (null = desligado). */
+  aiWatch: AiWatchConfig | null = null;
+
   constructor(
     private readonly workerUrl: string,
     private readonly fetchImpl: typeof fetch = fetch,
@@ -83,7 +87,7 @@ export class ControlSource {
         signal: AbortSignal.timeout(10_000),
       });
       if (!resp.ok) return { changed: false, errors: [`HTTP ${resp.status}`] };
-      const body = (await resp.json()) as { control?: unknown; updatedAt?: number | null; orders?: unknown; appSeenAt?: unknown; nextOrderAt?: unknown; autoEntry?: unknown };
+      const body = (await resp.json()) as { control?: unknown; updatedAt?: number | null; orders?: unknown; appSeenAt?: unknown; nextOrderAt?: unknown; autoEntry?: unknown; aiWatch?: unknown };
       const v = validateControl(body.control);
       if (!v.ok) {
         logger.warn("Controle do Worker inválido — mantendo o anterior", { errors: v.errors });
@@ -91,6 +95,7 @@ export class ControlSource {
       }
       this.orders = parseOrders(body.orders);
       this.autoEntry = parseAutoEntry(body.autoEntry);
+      this.aiWatch = parseAiWatch(body.aiWatch);
       this.nextOrderAt = typeof body.nextOrderAt === "number" && Number.isFinite(body.nextOrderAt) ? body.nextOrderAt : null;
       this.appSeenAt = typeof body.appSeenAt === "number" && Number.isFinite(body.appSeenAt) ? body.appSeenAt : null;
       this.updatedAt = typeof body.updatedAt === "number" ? body.updatedAt : null;
