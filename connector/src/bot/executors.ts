@@ -122,6 +122,7 @@ const STRATEGY_CODE: Record<StrategyId, string> = {
   capitulation_reversal: "cr",
   volatility_squeeze: "vs",
   sr_candle: "sr",
+  turtle_breakout: "tb",
   pattern_memory: "pm",
   manual: "mn",
 };

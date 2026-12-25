@@ -12,10 +12,10 @@ export function useAlertIcon(events: BotEvent[]): void {
   useEffect(() => {
     const link = document.querySelector<HTMLLinkElement>('link[rel="icon"]');
     if (link) link.href = ICONS[level];
-    document.title = `${PREFIX[level]}Trade Binance`;
+    document.title = `${PREFIX[level]}Robô Trader IA`;
     setBadge(level !== "none");
     return () => {
-      document.title = "Trade Binance";
+      document.title = "Robô Trader IA";
     };
   }, [level]);
 }

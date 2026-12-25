@@ -69,7 +69,7 @@ function canonical(s: BotSettings): string {
 
 /**
  * Editor do robô. Só mexe na SELEÇÃO de sinais. Modo (papel/teste/real),
- * risco por operação, alavancagem e chaves ficam nas variáveis do
+ * teto de risco e chaves ficam nas variáveis do
  * connector — de propósito, para que a senha deste painel nunca baste
  * para arriscar mais dinheiro.
  */
@@ -209,7 +209,7 @@ export function BotSettingsEditor({ settings, editable, updatedAt, loadError, sy
       )}
       <p style={{ fontSize: 12, color: "var(--text-muted)", margin: 0 }}>
         Aqui você escolhe COMO o robô escolhe os sinais. O modo (Paper/Testnet/Real) é escolhido na barra de controle; valor por operação e
-        horário ficam em “Robô e sinais”. Risco por operação, alavancagem e as chaves da Binance ficam no connector (Railway) e não podem ser
+        horário ficam em “Modelo, valor das entradas e horário”. O teto de risco e as chaves da Binance ficam no connector (Railway) e não podem ser
         aumentados por este painel.
         {updatedAt && ` Última alteração: ${fmtDateTime(updatedAt)}.`}
       </p>

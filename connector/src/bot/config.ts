@@ -21,6 +21,7 @@ export interface BotConfig {
   /** Dias de velas de 1 min reais para o teste da vela em movimento (0 = desligado). */
   earlyBacktestDays: number;
   riskPerTradePct: number;
+  /** Sempre 1: a posição nunca passa do saldo livre (nada emprestado). MAX_LEVERAGE do Railway é ignorado. */
   maxLeverage: number;
   maxPositionNotionalUsdt: number;
   /** Valor por operação usado SÓ enquanto o painel não respondeu (padrão 0 = só sinaliza). */
@@ -51,7 +52,7 @@ export interface BotConfig {
 }
 
 /** Limites rígidos: valores acima disso são recusados, não apenas avisados. */
-export const HARD_LIMITS = { riskPerTradePct: 2, maxLeverage: 10, maxDailyLossPct: 10 };
+export const HARD_LIMITS = { riskPerTradePct: 2, maxDailyLossPct: 10 };
 
 type Env = Record<string, string | undefined>;
 
@@ -144,14 +145,14 @@ export function loadBotConfig(env: Env = process.env, modeOverride?: TradingMode
     requireEligibility: bool(env, "REQUIRE_ELIGIBILITY", true),
     backtestDays: num(env, "BACKTEST_DAYS", 90),
     earlyBacktestDays: num(env, "EARLY_BACKTEST_DAYS", 60),
-    riskPerTradePct: num(env, "RISK_PER_TRADE_PCT", 0.5),
-    maxLeverage: num(env, "MAX_LEVERAGE", 3),
+    riskPerTradePct: num(env, "RISK_PER_TRADE_PCT", 1),
+    maxLeverage: 1,
     maxPositionNotionalUsdt: num(env, "MAX_POSITION_NOTIONAL_USDT", 0),
     defaultTradeValueUsd: num(env, "BOT_DEFAULT_TRADE_VALUE_USDT", 0),
-    maxDailyLossPct: num(env, "MAX_DAILY_LOSS_PCT", 2),
-    maxOpenPositions: num(env, "MAX_OPEN_POSITIONS", 1),
-    maxTradesPerDay: num(env, "MAX_TRADES_PER_DAY", 6),
-    cooldownAfterLossMs: num(env, "COOLDOWN_AFTER_LOSS_MINUTES", 60) * 60_000,
+    maxDailyLossPct: num(env, "MAX_DAILY_LOSS_PCT", 4),
+    maxOpenPositions: num(env, "MAX_OPEN_POSITIONS", 3),
+    maxTradesPerDay: num(env, "MAX_TRADES_PER_DAY", 12),
+    cooldownAfterLossMs: num(env, "COOLDOWN_AFTER_LOSS_MINUTES", 30) * 60_000,
     killSwitch: bool(env, "BOT_KILL_SWITCH", false),
     paperStartBalance: num(env, "PAPER_START_BALANCE", 1000),
     quoteAsset: (env.BOT_QUOTE_ASSET ?? "USDT").toUpperCase(),
@@ -163,9 +164,6 @@ export function loadBotConfig(env: Env = process.env, modeOverride?: TradingMode
 
   if (!(cfg.riskPerTradePct > 0) || cfg.riskPerTradePct > HARD_LIMITS.riskPerTradePct) {
     throw new Error(`RISK_PER_TRADE_PCT deve estar entre 0 e ${HARD_LIMITS.riskPerTradePct}.`);
-  }
-  if (!(cfg.maxLeverage >= 1) || cfg.maxLeverage > HARD_LIMITS.maxLeverage || !Number.isInteger(cfg.maxLeverage)) {
-    throw new Error(`MAX_LEVERAGE deve ser inteiro entre 1 e ${HARD_LIMITS.maxLeverage}.`);
   }
   if (!(cfg.maxDailyLossPct > 0) || cfg.maxDailyLossPct > HARD_LIMITS.maxDailyLossPct) {
     throw new Error(`MAX_DAILY_LOSS_PCT deve estar entre 0 e ${HARD_LIMITS.maxDailyLossPct}.`);

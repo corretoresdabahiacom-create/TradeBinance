@@ -181,7 +181,7 @@ export function AutoEntryPanel({
       )}
       {active && paused && (
         <div role="alert" style={{ color: "var(--bearish)" }}>
-          Robô PAUSADO: o programador conta, mas não entra até você clicar <strong>Iniciar robô</strong> (Robô e sinais).
+          Robô PAUSADO: o programador conta, mas não entra até você clicar <strong>Ligar robô</strong>.
         </div>
       )}
       {active && !robotSawIt && (

@@ -39,7 +39,8 @@ export type StrategyToggle =
   | "funding_extreme"
   | "capitulation_reversal"
   | "volatility_squeeze"
-  | "sr_candle";
+  | "sr_candle"
+  | "turtle_breakout";
 
 export interface BotSettings {
   version: 1;
@@ -67,12 +68,27 @@ export interface OperationSettings {
   schedule: { enabled: boolean; start: string; end: string };
   /** Entrar com a vela em movimento — só em combinações aprovadas no teste com velas de 1 min reais. */
   earlyEntry: boolean;
+  /** Modelo de risco do robô. */
+  profile: RiskProfileId;
+  /** No fim do horário, fecha as posições que o robô abriu (entradas manuais ficam com o stop). */
+  closeAtEnd: boolean;
 }
+
+export type RiskProfileId = "conservador" | "moderado" | "agressivo";
+
+/** Limites de cada modelo. As variáveis do Railway continuam sendo o teto: vale sempre o mais apertado dos dois. */
+export const RISK_PROFILES: Record<RiskProfileId, { riskPerTradePct: number; maxDailyLossPct: number; maxOpenPositions: number; maxTradesPerDay: number; cooldownMin: number }> = {
+  conservador: { riskPerTradePct: 0.25, maxDailyLossPct: 1, maxOpenPositions: 1, maxTradesPerDay: 3, cooldownMin: 120 },
+  moderado: { riskPerTradePct: 0.5, maxDailyLossPct: 2, maxOpenPositions: 2, maxTradesPerDay: 6, cooldownMin: 60 },
+  agressivo: { riskPerTradePct: 1, maxDailyLossPct: 4, maxOpenPositions: 3, maxTradesPerDay: 12, cooldownMin: 30 },
+};
 
 export const DEFAULT_OPERATION: OperationSettings = {
   tradeValueUsd: 0,
   schedule: { enabled: false, start: "09:00", end: "18:00" },
   earlyEntry: false,
+  profile: "moderado",
+  closeAtEnd: false,
 };
 
 const HHMM = /^([01]\d|2[0-3]):[0-5]\d$/;
@@ -106,7 +122,7 @@ export const DEFAULT_SETTINGS: BotSettings = {
     equilibrado: { targetR: 1.0, minWinRatePct: 70, minSamples: 30 },
     alta_assertividade: { targetR: 0.75, minWinRatePct: 70, minSamples: 30 },
   },
-  strategies: ["range_breakout", "liquidity_sweep", "funding_extreme", "capitulation_reversal", "volatility_squeeze", "sr_candle"],
+  strategies: ["range_breakout", "liquidity_sweep", "funding_extreme", "capitulation_reversal", "volatility_squeeze", "sr_candle", "turtle_breakout"],
   operation: DEFAULT_OPERATION,
 };
 
@@ -193,11 +209,18 @@ export function validateSettings(input: unknown): SettingsResult {
         errors.push("Horário de operação inválido (use HH:MM).");
       } else if (sc.start === sc.end) errors.push("Horário de início e fim não podem ser iguais.");
       if (typeof op.earlyEntry !== "boolean") errors.push("earlyEntry precisa ser verdadeiro/falso.");
+      // Campos novos: configuração salva antes deles existirem continua valendo.
+      const profile = op.profile ?? DEFAULT_OPERATION.profile;
+      if (typeof profile !== "string" || !Object.hasOwn(RISK_PROFILES, profile)) errors.push("Modelo do robô inválido (conservador, moderado ou agressivo).");
+      const closeAtEnd = op.closeAtEnd ?? false;
+      if (typeof closeAtEnd !== "boolean") errors.push("closeAtEnd precisa ser verdadeiro/falso.");
       if (isObj(sc)) {
         operation = {
           tradeValueUsd: typeof v === "number" ? Math.round(v * 100) / 100 : 0,
           schedule: { enabled: sc.enabled === true, start: String(sc.start), end: String(sc.end) },
           earlyEntry: op.earlyEntry === true,
+          profile: profile as RiskProfileId,
+          closeAtEnd: closeAtEnd === true,
         };
       }
     }

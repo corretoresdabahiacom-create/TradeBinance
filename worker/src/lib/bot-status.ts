@@ -17,9 +17,39 @@ export interface BotStatus {
   intervals: string[];
   strategies: string[];
   openPositions: number;
+  /** Operações abertas, para o acompanhamento ao vivo. */
+  positions: LivePosition[];
   startedAt: number | null;
   /** Tempos medidos pelo connector (ms; slippage em %). Opcional: connectors antigos não mandam. */
   latency?: LatencyInfo | null;
+}
+
+export interface LivePosition {
+  symbol: string;
+  direction: "LONG" | "SHORT";
+  quantity: number;
+  entryPrice: number;
+  stop: number;
+  target: number;
+  interval: string;
+  strategyId: string;
+  openedAt: number;
+}
+
+function validatePositions(v: unknown): LivePosition[] | null {
+  if (v === undefined) return []; // connector anterior a este campo
+  if (!Array.isArray(v) || v.length > 20) return null;
+  const pos = (x: unknown): x is number => typeof x === "number" && Number.isFinite(x) && x > 0;
+  const word = (x: unknown): x is string => typeof x === "string" && /^[A-Za-z0-9_]{1,40}$/.test(x);
+  const out: LivePosition[] = [];
+  for (const p of v as Array<Record<string, unknown> | null>) {
+    if (!p || typeof p !== "object") return null;
+    const { symbol, direction, quantity, entryPrice, stop, target, interval, strategyId, openedAt } = p;
+    if (!word(symbol) || !word(interval) || !word(strategyId) || (direction !== "LONG" && direction !== "SHORT")) return null;
+    if (!pos(quantity) || !pos(entryPrice) || !pos(stop) || !pos(target) || !pos(openedAt)) return null;
+    out.push({ symbol, direction, quantity, entryPrice, stop, target, interval, strategyId, openedAt });
+  }
+  return out;
 }
 
 export type LatencyKindName = "signal" | "rest" | "order" | "stream" | "slippage" | "exit";
@@ -72,13 +102,15 @@ export function validateStatus(input: unknown): { ok: true; status: BotStatus } 
   if (!symbols || !intervals || !strategies) return { ok: false, error: "symbols/intervals/strategies inválidos." };
   const open = o.openPositions;
   if (typeof open !== "number" || !Number.isInteger(open) || open < 0 || open > 100) return { ok: false, error: "openPositions inválido." };
+  const positions = validatePositions(o.positions);
+  if (!positions) return { ok: false, error: "positions inválido." };
   const startedAt = o.startedAt;
   if (startedAt !== null && (typeof startedAt !== "number" || !Number.isFinite(startedAt) || startedAt < 0)) return { ok: false, error: "startedAt inválido." };
   const latency = validateLatency(o.latency);
   if (latency === "invalid") return { ok: false, error: "latency inválido." };
   return {
     ok: true,
-    status: { botId: o.botId, mode: o.mode as TradingModeName | null, state: o.state as BotState, symbols, intervals, strategies, openPositions: open, startedAt: startedAt as number | null, latency },
+    status: { botId: o.botId, mode: o.mode as TradingModeName | null, state: o.state as BotState, symbols, intervals, strategies, openPositions: open, positions, startedAt: startedAt as number | null, latency },
   };
 }
 

@@ -413,6 +413,8 @@ async function stopBot(): Promise<void> {
   botEvents = null;
 }
 
+const statusKey = (state: string, positions: Array<{ symbol: string; openedAt: number }> = []) => [state, ...positions.map((p) => `${p.symbol}@${p.openedAt}`)].join("|");
+
 async function postStatus(): Promise<void> {
   if (bot && bot.snapshot().state !== "stopped") void bot.persistDemo().catch(() => undefined);
   const snap = bot
@@ -424,14 +426,15 @@ async function postStatus(): Promise<void> {
         intervals: [] as string[],
         strategies: [] as string[],
         openPositions: 0,
+        positions: [],
         startedAt: null,
         latency: latency.snapshot(),
       };
   // Parado: um único aviso "parei" (para o painel confirmar) e depois silêncio.
   if (snap.state === "stopped") {
-    if (lastStatusState === "stopped") return;
+    if (lastStatusState === statusKey("stopped")) return;
   }
-  lastStatusState = snap.state;
+  lastStatusState = statusKey(snap.state, snap.positions);
   try {
     const resp = await fetch(`${WORKER_URL}/api/ingest/bot-status`, {
       method: "POST",
@@ -481,7 +484,9 @@ async function reconcileRuntime(): Promise<void> {
       else notifier.start();
     }
     // Mudou o estado (liberado, pausado, parado...)? Avisa o painel na hora, sem esperar os 30 s.
-    const nowState = bot ? bot.snapshot().state : c.stopAll ? "stopped" : "collecting";
+    // Abriu ou fechou operação: idem, para o acompanhamento ao vivo não atrasar.
+    const snap = bot?.snapshot();
+    const nowState = statusKey(snap?.state ?? (c.stopAll ? "stopped" : "collecting"), snap?.positions);
     if (nowState !== lastStatusState) void postStatus();
     if (!BOT_ON) return;
 

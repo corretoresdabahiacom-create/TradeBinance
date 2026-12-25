@@ -1345,7 +1345,7 @@ imports relativos quando se compila com `tsc` e roda com `node` puro.
 - `connector/src/bot/` — robô com modos `paper` (preços reais, sem
   ordens), `testnet` e `live`. Só opera combinações elegíveis.
   Dimensionamento por risco fixo (padrão 0,5% do saldo, já reservando
-  ~0,14% de custos), alavancagem como consequência (máx. 10x, padrão 3x),
+  ~0,14% de custos), sem alavancagem (sempre 1x: só o saldo livre),
   margem isolada, One-way Mode obrigatório.
 - Travas: perda diária, operações/dia, pausa após perda, 1 posição por
   vez, kill switch — restauradas da própria Binance após reinício.

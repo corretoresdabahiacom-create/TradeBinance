@@ -17,6 +17,9 @@ import { AwaySummary } from "../components/AwaySummary";
 import { AdminLock } from "../components/AdminLock";
 import { ThemeToggle } from "../components/ThemeToggle";
 import { InstallButton } from "../components/InstallButton";
+import { LivePositions } from "../components/LivePositions";
+import { RobotOperationPanel } from "../components/RobotOperationPanel";
+import { useBotSettings } from "../hooks/usePatternData";
 import { AiReaderPanel } from "../components/AiReaderPanel";
 import { AccordionSection } from "../components/AccordionSection";
 import { AlertsPanel } from "../components/AlertsPanel";
@@ -56,7 +59,7 @@ function ReadTokenGate() {
 }
 
 /**
- * Painel do Trade Binance. Os dados chegam por consultas periódicas ao
+ * Painel do Robô Trader IA. Os dados chegam por consultas periódicas ao
  * Worker (o connector agrega os negócios reais da Binance em barras de
  * 1 minuto). Se uma consulta falha, o último dado bom continua na tela,
  * marcado como antigo — nunca é substituído por valor inventado.
@@ -66,6 +69,7 @@ export function MarketDashboardPage({ symbol = "BTCUSDT" }: MarketDashboardPageP
   const { summary, status: analysisStatus, error: analysisError } = useMarketAnalysis(symbol);
   const { events: botEvents, error: botError } = useBotEvents();
   const botControl = useBotControl();
+  const bot = useBotSettings();
   usePresence();
   useAlertIcon(botEvents ?? []);
 
@@ -87,10 +91,10 @@ export function MarketDashboardPage({ symbol = "BTCUSDT" }: MarketDashboardPageP
         <header style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
           <div style={{ display: "flex", flexDirection: "column", gap: 2 }}>
             <h1 className="app-title">
-              Trade <span>Binance</span>
+              Robô Trader <span>IA</span>
             </h1>
             <span style={{ fontSize: 12, color: "var(--text-muted)", display: "inline-flex", alignItems: "center", gap: 4 }}>
-              Análise de fluxo e robô de sinais · Binance USDⓈ-M Futures
+              Robô de sinais e operações · dados da Binance USDⓈ-M Futures
               <HelpLink section="barra-superior" label="barra superior e cartões" />
             </span>
           </div>
@@ -120,6 +124,14 @@ export function MarketDashboardPage({ symbol = "BTCUSDT" }: MarketDashboardPageP
             save={botControl.save}
           />
         </SectionBoundary>
+
+        <SectionBoundary name="operações ao vivo">
+          <LivePositions bots={botControl.bots} editable={botControl.editable} />
+        </SectionBoundary>
+
+        <AccordionSection title="Modelo, valor das entradas e horário" helpId="robo-operacao" defaultOpen>
+          <RobotOperationPanel settings={bot.settings} saveSettings={bot.save} control={botControl.control} saveControl={botControl.save} editable={bot.editable && botControl.editable} />
+        </AccordionSection>
 
         <SectionBoundary name="leitor de mercado com IA">
           <AiReaderPanel editable={botControl.editable} robotOnline={botControl.bots.length > 0} />
@@ -194,13 +206,11 @@ export function MarketDashboardPage({ symbol = "BTCUSDT" }: MarketDashboardPageP
           botEvents={botEvents}
           botError={botError}
           symbol={symbol}
-          control={botControl.control}
-          saveControl={botControl.save}
-          controlEditable={botControl.editable}
+          bot={bot}
         />
 
         <footer style={{ fontSize: 11, color: "var(--text-muted)", textAlign: "center", padding: "8px 0" }}>
-          Trade Binance · dados da Binance Futures (aggTrade) agregados por minuto. Nenhum valor exibido é simulado. Não é recomendação de
+          Robô Trader IA · dados da Binance Futures (aggTrade) agregados por minuto. Nenhum valor exibido é simulado. Não é recomendação de
           investimento.
           {summary && ` · análise de ${fmtTime(summary.generatedAt)}`}
           {` · versão ${typeof __BUILD_ID__ === "string" ? __BUILD_ID__ : "local"}`}

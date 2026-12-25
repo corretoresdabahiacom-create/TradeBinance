@@ -98,12 +98,12 @@ export const HELP_SECTIONS: Array<HelpSection & { group: (typeof HELP_GROUPS)[nu
   {
     id: "visao-geral",
     group: "Começo",
-    title: "O que é o Trade Binance",
+    title: "O que é o Robô Trader IA",
     keywords: "inicio introducao sobre como funciona",
     body: (
       <>
         <p>
-          O <strong>Trade Binance</strong> é um painel de análise do mercado de <strong>Futuros USDⓈ-M da Binance</strong> (Volume Profile e Order Flow) com um{" "}
+          O <strong>Robô Trader IA</strong> é um painel de análise do mercado de <strong>Futuros USDⓈ-M da Binance</strong> (Volume Profile e Order Flow) com um{" "}
           <strong>robô de sinais e execução</strong>. Todos os números vêm de dados reais da Binance. Quando ainda não há dado suficiente, o
           painel mostra <Btn>Sem dados</Btn> em vez de inventar um valor.
         </p>
@@ -263,7 +263,8 @@ export const HELP_SECTIONS: Array<HelpSection & { group: (typeof HELP_GROUPS)[nu
           items={[
             ["Padrões de vela e sinais de entrada", "Sinais da memória de padrões (aberta por padrão)."],
             ["Editar robô", "Onde você ajusta perfis, acerto mínimo, indicadores e estratégias."],
-            ["Robô e sinais", "Modo atual, estratégias aprovadas, sinais, operações e motivos de não-entrada."],
+            ["Modelo, valor das entradas e horário", "Conservador, moderado ou agressivo; valor de cada entrada; hora de ligar e desligar."],
+            ["Sinais e histórico do robô", "Modo atual, estratégias aprovadas, sinais, operações e motivos de não-entrada."],
             ["Volume Profile", "Tabela dos níveis de preço com mais volume."],
             ["Order Flow (minuto a minuto)", "Últimos minutos fechados com delta e delta acumulado."],
             ["Eventos", "Absorção, exaustão, BOS e CHOCH detectados."],
@@ -358,7 +359,7 @@ export const HELP_SECTIONS: Array<HelpSection & { group: (typeof HELP_GROUPS)[nu
     body: (
       <>
         <p>
-          Aqui você muda <strong>como o robô escolhe os sinais</strong>. Modo (papel/testnet/real), risco por operação, alavancagem e chaves da
+          Aqui você muda <strong>como o robô escolhe os sinais</strong>. Modo (papel/testnet/real), teto de risco e chaves da
           Binance <strong>não</strong> aparecem aqui de propósito: ficam só no Railway, para que esta senha nunca baste para arriscar mais dinheiro.
         </p>
 
@@ -431,6 +432,7 @@ export const HELP_SECTIONS: Array<HelpSection & { group: (typeof HELP_GROUPS)[nu
             ["Funding extremo", "Funding muito alto ou baixo com confirmação de preço contrária à multidão."],
             ["Reversão por capitulação", "Sequência forte de candles na mesma direção seguida de reação."],
             ["Compressão de volatilidade", "Rompimento depois de um período de volatilidade muito baixa."],
+            ["Rompimento das Tartarugas", "Fechamento além da máxima ou mínima das 55 velas anteriores, stop de 2 ATR e alvo de 3× o risco. Segue tendência: erra mais do que acerta."],
             ["Vela em suporte/resistência", "Martelo, martelo invertido, enforcado, estrela cadente, engolfo, harami e outras velas de reversão num nível já testado, a favor da tendência."],
           ]}
         />
@@ -456,7 +458,7 @@ export const HELP_SECTIONS: Array<HelpSection & { group: (typeof HELP_GROUPS)[nu
   {
     id: "robo-sinais",
     group: "Telas e botões",
-    title: "Robô e sinais",
+    title: "Sinais e histórico do robô",
     keywords: "modo papel testnet real elegibilidade operacoes posicao rejeicao porque nao entrou",
     body: (
       <>
@@ -564,7 +566,7 @@ export const HELP_SECTIONS: Array<HelpSection & { group: (typeof HELP_GROUPS)[nu
             ["Profit Factor", "Soma dos ganhos ÷ soma das perdas. “∞ (sem perdas)” quando nenhuma operação perdeu."],
           ]}
         />
-        <Note>Este backtest é sobre o Confluence Score. O backtest do robô (estratégias) aparece em “Robô e sinais → Elegibilidade”.</Note>
+        <Note>Este backtest é sobre o Confluence Score. O backtest do robô (estratégias) aparece em “Sinais e histórico do robô → Elegibilidade”.</Note>
       </>
     ),
   },
@@ -611,7 +613,7 @@ export const HELP_SECTIONS: Array<HelpSection & { group: (typeof HELP_GROUPS)[nu
           <li>
             Variáveis: <C>BOT_ENABLED=true</C> e <C>TRADING_MODE=paper</C>. Não precisa de chave da Binance.
           </li>
-          <li>Deixe rodando 1–2 semanas. As operações aparecem em “Robô e sinais” e o card “Conta demo” mostra patrimônio, taxas, funding e margem. O saldo inicial é <C>PAPER_START_BALANCE</C>; para recomeçar use “Zerar conta demo” (só com PARAR TUDO). Limites: sem fila de ordens nem latência real, liquidação aproximada e funding calculado com o preço do candle.</li>
+          <li>Deixe rodando 1–2 semanas. As operações aparecem em “Sinais e histórico do robô” e o card “Conta demo” mostra patrimônio, taxas, funding e margem. O saldo inicial é <C>PAPER_START_BALANCE</C>; para recomeçar use “Zerar conta demo” (só com PARAR TUDO). Limites: sem fila de ordens nem latência real, liquidação aproximada e funding calculado com o preço do candle.</li>
           <li>Ative os avisos (seção “Avisos”) para ver os sinais no celular. Nada é enviado à Binance.</li>
           <li>Só avance se o robô tiver operado, os resultados fizerem sentido e as travas aparecerem funcionando.</li>
         </ol>
@@ -721,22 +723,22 @@ export const HELP_SECTIONS: Array<HelpSection & { group: (typeof HELP_GROUPS)[nu
     keywords: "risco alavancagem perda diaria kill switch parar desligar cooldown limite",
     body: (
       <>
-        <p>Ficam só no Railway (variáveis do connector). O painel não consegue alterá-las.</p>
+        <p>São o TETO, só no Railway (variáveis do connector). O modelo escolhido no painel aperta mais, nunca passa daqui.</p>
         <Table
           head={["Variável", "Padrão", "Limite máximo", "O que faz"]}
           rows={[
-            [<C key="1">RISK_PER_TRADE_PCT</C>, "0,5%", "2%", "Quanto do saldo pode ser perdido se o stop for atingido."],
-            [<C key="2">MAX_LEVERAGE</C>, "3×", "10×", "Alavancagem máxima."],
-            [<C key="3">MAX_DAILY_LOSS_PCT</C>, "2%", "10%", "Ao perder isso no dia, o robô para até 00:00 UTC (21h em Brasília)."],
-            [<C key="4">MAX_OPEN_POSITIONS</C>, "1", "—", "Posições abertas ao mesmo tempo."],
-            [<C key="5">MAX_TRADES_PER_DAY</C>, "6", "—", "Operações por dia."],
-            [<C key="6">COOLDOWN_AFTER_LOSS_MINUTES</C>, "60", "—", "Pausa depois de uma perda."],
+            [<C key="1">RISK_PER_TRADE_PCT</C>, "1%", "2%", "Quanto do saldo pode ser perdido se o stop for atingido."],
+            [<C key="2">MAX_LEVERAGE</C>, "1×", "1×", "Ignorada: o robô só usa o saldo livre da banca, nunca dinheiro emprestado."],
+            [<C key="3">MAX_DAILY_LOSS_PCT</C>, "4%", "10%", "Ao perder isso no dia, o robô para até 00:00 UTC (21h em Brasília)."],
+            [<C key="4">MAX_OPEN_POSITIONS</C>, "3", "—", "Posições abertas ao mesmo tempo."],
+            [<C key="5">MAX_TRADES_PER_DAY</C>, "12", "—", "Operações por dia."],
+            [<C key="6">COOLDOWN_AFTER_LOSS_MINUTES</C>, "30", "—", "Pausa depois de uma perda."],
             [<C key="7">BOT_KILL_SWITCH</C>, "false", "—", "true = bloqueia entradas novas imediatamente."],
           ]}
         />
         <Note kind="warn">
           <strong>Freio de emergência:</strong> no Railway, mude <C>BOT_KILL_SWITCH</C> para <C>true</C>. O robô para de abrir entradas. Stops e alvos já
-          colocados continuam valendo na Binance. Para fechar uma posição na hora, feche direto no app da Binance.
+          colocados continuam valendo na Binance. Para fechar uma posição na hora, use Abortar em Operações ao vivo ou o app da Binance.
         </Note>
         <p>
           Toda entrada recebe o stop de proteção imediatamente na Binance (ordem condicional com preço de marcação). Se o stop não puder ser colocado,
@@ -846,17 +848,66 @@ export const HELP_SECTIONS: Array<HelpSection & { group: (typeof HELP_GROUPS)[nu
           <strong>Vela em movimento:</strong> com 5 e 10 min da vela de 15 min (20 e 40 min da de 1 h) o robô monta a vela parcial com as velas
           de 1 min reais e roda as estratégias. Se disparar, aparece o <strong>pré-sinal</strong> no gráfico e acima dos botões. O robô, no
           Railway, testa essa entrada antecipada no histórico real de 1 min (60 dias, mesmos critérios do backtest) e mostra o resultado em
-          “Robô e sinais”. Ele só entra antes do fechamento nas combinações aprovadas E com a opção ligada; nas demais é só aviso.
+          “Sinais e histórico do robô”. Ele só entra antes do fechamento nas combinações aprovadas E com a opção ligada; nas demais é só aviso.
         </p>
         <p>
-          <strong>Robô e sinais:</strong> ▶ Iniciar / ■ Finalizar (não abre operações novas; as abertas seguem com stop), valor por operação
-          (começa em 0 = só sinaliza; é um teto) e horário de operação (Brasília). O catálogo lista os sinais do período (hoje, 7, 30 dias ou
+          <strong>Sinais e histórico do robô:</strong> o catálogo lista os sinais do período (hoje, 7, 30 dias ou
           datas) com o que o robô fez e o resultado real.
         </p>
         <p>
           <strong>Comparação de preço:</strong> antes de entrar o robô compara o preço atual com o do sinal — se já andou mais de 0,3R a favor
           (entrada atrasada) ou 0,5R contra, não entra. Na saída ele compara o executado com o stop/alvo e mostra o escorregamento em
           “Tempos medidos”.
+        </p>
+      </>
+    ),
+  },
+  {
+    id: "robo-operacao",
+    group: "Robô",
+    title: "Modelos, valor das entradas e horário",
+    keywords: "conservador moderado agressivo valor entrada horario ligar desligar programar banca emprestimo cartao",
+    body: (
+      <>
+        <Table
+          head={["", "Conservador", "Moderado", "Agressivo"]}
+          rows={[
+            ["Risco por operação", "0,25% da banca", "0,5%", "1%"],
+            ["Para no dia ao perder", "1%", "2%", "4%"],
+            ["Abertas ao mesmo tempo", "1", "2", "3"],
+            ["Operações por dia", "3", "6", "12"],
+            ["Pausa após perda", "120 min", "60 min", "30 min"],
+          ]}
+        />
+        <p>
+          O agressivo arrisca mais dinheiro; não acerta mais. Os três só operam o que passou no backtest. Uma posição por par: para ter 2 ou 3 abertas,
+          coloque mais pares em <C>BOT_SYMBOLS</C>.
+        </p>
+        <p>
+          <strong>Valor de cada entrada:</strong> é um teto em USDT; 0 = só sinaliza. <strong>Só a banca:</strong> a posição nunca passa do saldo livre
+          (1×, margem isolada). O robô não tem função de empréstimo, compra ou cartão. No modo Real, ele recusa a chave da Binance que permita saque ou margem.
+        </p>
+        <p>
+          <strong>Horário:</strong> entre “Liga às” e “Desliga às” (Brasília) ele pode abrir operações. Marcando a opção, ao desligar ele fecha as que abriu; as
+          manuais seguem com stop. <strong>Desligar robô</strong> fecha tudo o que ele abriu e sai da conta da Binance.
+        </p>
+      </>
+    ),
+  },
+  {
+    id: "operacoes-ao-vivo",
+    group: "Robô",
+    title: "Operações ao vivo e abortar",
+    keywords: "ao vivo andamento resultado abortar fechar operacao individual todas coletiva",
+    body: (
+      <>
+        <p>
+          O resultado é o que sobraria se saísse agora: preço real de saída da Binance (lido 1 vez por segundo), menos as taxas de entrada e saída. O funding
+          não entra nessa conta.
+        </p>
+        <p>
+          <strong>Abortar</strong> fecha uma operação a mercado; <strong>Abortar todas</strong> fecha todas as do robô. Vale nos três modos, pede confirmação e o
+          painel destravado. O robô recebe em cerca de 2 segundos com o painel aberto. Se ele estiver fora do ar, feche na Binance.
         </p>
       </>
     ),
@@ -916,7 +967,7 @@ export const HELP_SECTIONS: Array<HelpSection & { group: (typeof HELP_GROUPS)[nu
         </ol>
         <p>
           Repete em toda vela até você clicar <strong>■ Desativar programador</strong>. Uma posição por vez: com posição aberta, aquela vela é
-          pulada. O robô <strong>pausado</strong> conta mas não entra (use Iniciar robô). <strong>PARAR TUDO</strong>, emergência e Desconectar
+          pulada. O robô <strong>pausado</strong> conta mas não entra (use Ligar robô). <strong>PARAR TUDO</strong>, emergência e Desconectar
           conta desativam o programador — depois disso, só você ativa de novo. Funciona com o painel fechado (quem decide é o robô). Cada decisão
           aparece em “Últimas decisões do robô”, com quantos milissegundos antes do fim da vela ela saiu. Não existe garantia de lucro.
         </p>
@@ -1388,11 +1439,7 @@ BOT_ENABLED=true
 TRADING_MODE=paper
 BOT_SYMBOLS=BTCUSDT
 BOT_INTERVALS=15m,1h
-RISK_PER_TRADE_PCT=0.5
-MAX_LEVERAGE=3
-MAX_DAILY_LOSS_PCT=2
-MAX_OPEN_POSITIONS=1
-MAX_TRADES_PER_DAY=6
+STOP_WAKE_MINUTES=1
 RAILWAY_DEPLOYMENT_DRAINING_SECONDS=30`}</Cmd>
         <Note kind="warn">
           <C>RAILWAY_DEPLOYMENT_DRAINING_SECONDS=30</C> é importante: por padrão o Railway mata o processo antigo na hora (0 s) ao atualizar. Com 30 s,

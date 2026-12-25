@@ -121,7 +121,7 @@ export class FuturesClient {
     return Date.now() + this.timeOffsetMs;
   }
 
-  private async request<T>(method: string, path: string, params: Params, signed: boolean, retried = false): Promise<T> {
+  private async request<T>(method: string, path: string, params: Params, signed: boolean, retried = false, host = this.opts.baseUrl): Promise<T> {
     if (Date.now() < this.bannedUntil) {
       throw new BinanceApiError(
         `Binance ${method} ${path} → pausado por limite de taxa até ${new Date(this.bannedUntil).toISOString()}`,
@@ -157,7 +157,7 @@ export class FuturesClient {
       query = buildQuery(params);
     }
 
-    const url = `${this.opts.baseUrl}${path}${query ? `?${query}` : ""}`;
+    const url = `${host}${path}${query ? `?${query}` : ""}`;
     // Timeout: estourar = estado DESCONHECIDO (igual a erro de rede) — quem
     // chama nunca reenvia uma ordem às cegas por causa disso.
     const t0 = performance.now();
@@ -198,7 +198,7 @@ export class FuturesClient {
         // Timestamp fora da janela: ressincroniza e tenta UMA vez. Seguro para
         // ordens: com -1021 a Binance rejeitou a requisição sem executá-la.
         await this.syncTime();
-        return this.request<T>(method, path, params, signed, true);
+        return this.request<T>(method, path, params, signed, true, host);
       }
       if (resp.status === 451) {
         err.message +=
@@ -210,6 +210,11 @@ export class FuturesClient {
   }
 
   // ── Público ────────────────────────────────────────────────────────────
+
+  /** O que a chave pode fazer. Fica na API principal da Binance, não na de futuros. */
+  keyPermissions(): Promise<{ ipRestrict: boolean; enableWithdrawals: boolean; enableMargin: boolean }> {
+    return this.request("GET", "/sapi/v1/account/apiRestrictions", {}, true, false, "https://api.binance.com");
+  }
 
   /** Sincroniza o relógio com o servidor da Binance (evita erro -1021). */
   async syncTime(): Promise<number> {

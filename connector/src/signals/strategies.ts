@@ -347,6 +347,51 @@ export const srCandle: StrategyDefinition = {
   },
 };
 
+// ─────────────────────────────────────────────────────────────────────────
+// 7. Rompimento das Tartarugas (Richard Dennis, 1983, sistema 2)
+// ─────────────────────────────────────────────────────────────────────────
+const TURTLE_CHANNEL = 55;
+
+/**
+ * Regras originais: entra no rompimento da máxima/mínima de 55 períodos, com stop de 2N (N = ATR de 20). A saída original
+ * (canal oposto de 20) não cabe num alvo fixo; aqui é 3R, com o tempo máximo de sempre. O original era em velas diárias.
+ */
+export const turtleBreakout: StrategyDefinition = {
+  id: "turtle_breakout",
+  name: "Rompimento das Tartarugas",
+  lookback: 120,
+  description: "A favor da tendência: fechamento acima da máxima (ou abaixo da mínima) das 55 velas anteriores, com stop de 2 ATR.",
+  detect(candles, ctx) {
+    if (candles.length < TURTLE_CHANNEL + 2) return null;
+    const last = candles[candles.length - 1];
+    const prev = candles[candles.length - 2];
+    const channel = candles.slice(-TURTLE_CHANNEL - 1, -1);
+    const top = Math.max(...channel.map((c) => c.high));
+    const bottom = Math.min(...channel.map((c) => c.low));
+    const direction: Direction | null = last.close > top ? "LONG" : last.close < bottom ? "SHORT" : null;
+    if (!direction) return null;
+    // Só o PRIMEIRO rompimento: a vela anterior ainda fechou dentro do canal dela.
+    const before = candles.slice(-TURTLE_CHANNEL - 2, -2);
+    if (direction === "LONG" ? prev.close > Math.max(...before.map((c) => c.high)) : prev.close < Math.min(...before.map((c) => c.low))) return null;
+    const n = averageTrueRange(candles, 20);
+    if (n <= 0) return null;
+    const long = direction === "LONG";
+    return makeSignal(
+      turtleBreakout,
+      candles,
+      ctx,
+      direction,
+      long ? last.close - 2 * n : last.close + 2 * n,
+      3,
+      [
+        `Fechou ${long ? "acima da máxima" : "abaixo da mínima"} das últimas ${TURTLE_CHANNEL} velas (${Number((long ? top : bottom).toPrecision(6))}).`,
+        "Stop de 2 ATR e alvo de 3× o risco: erra mais do que acerta e depende de poucas tendências longas.",
+      ],
+      { atr: n }
+    );
+  },
+};
+
 export const ALL_STRATEGIES: StrategyDefinition[] = [
   rangeBreakout,
   liquiditySweep,
@@ -354,6 +399,7 @@ export const ALL_STRATEGIES: StrategyDefinition[] = [
   capitulationReversal,
   volatilitySqueeze,
   srCandle,
+  turtleBreakout,
 ];
 
 export function strategyById(id: string): StrategyDefinition | undefined {

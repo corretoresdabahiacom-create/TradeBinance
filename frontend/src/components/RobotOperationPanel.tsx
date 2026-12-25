@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import type { BotSettings, OperationSettings } from "../types/bot-settings";
-import { DEFAULT_OPERATION } from "../types/bot-settings";
+import { DEFAULT_OPERATION, RISK_PROFILES, type RiskProfileId } from "../types/bot-settings";
 import type { ControlState } from "../types/bot-control";
 import type { ControlSaveResult } from "../hooks/useBotControl";
 import type { SaveResult } from "../hooks/usePatternData";
@@ -14,6 +14,9 @@ interface Props {
   editable: boolean;
 }
 
+const PROFILE_NAME: Record<RiskProfileId, string> = { conservador: "Conservador", moderado: "Moderado", agressivo: "Agressivo" };
+const n = (v: number) => v.toLocaleString("pt-BR");
+
 const HHMM = /^([01]\d|2[0-3]):[0-5]\d$/;
 
 /**
@@ -23,10 +26,12 @@ const HHMM = /^([01]\d|2[0-3]):[0-5]\d$/;
  */
 export function RobotOperationPanel({ settings, saveSettings, control, saveControl, editable }: Props) {
   const admin = useAdminSession();
-  const op: OperationSettings = settings?.operation ?? DEFAULT_OPERATION;
+  const op: OperationSettings = { ...DEFAULT_OPERATION, ...settings?.operation };
   const [value, setValue] = useState(String(op.tradeValueUsd));
   const [sched, setSched] = useState(op.schedule);
   const [early, setEarly] = useState(op.earlyEntry);
+  const [profile, setProfile] = useState(op.profile);
+  const [closeAtEnd, setCloseAtEnd] = useState(op.closeAtEnd);
   const [pwd, setPwd] = useState("");
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
@@ -38,6 +43,8 @@ export function RobotOperationPanel({ settings, saveSettings, control, saveContr
     setValue(String(op.tradeValueUsd));
     setSched(op.schedule);
     setEarly(op.earlyEntry);
+    setProfile(op.profile);
+    setCloseAtEnd(op.closeAtEnd);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [opKey]);
 
@@ -45,22 +52,23 @@ export function RobotOperationPanel({ settings, saveSettings, control, saveContr
   const amount = Number(value.replace(",", "."));
   const valueOk = Number.isFinite(amount) && amount >= 0 && amount <= 10_000_000;
   const schedOk = HHMM.test(sched.start) && HHMM.test(sched.end) && sched.start !== sched.end;
-  const next: OperationSettings = { tradeValueUsd: valueOk ? Math.round(amount * 100) / 100 : 0, schedule: sched, earlyEntry: early };
+  const next: OperationSettings = { tradeValueUsd: valueOk ? Math.round(amount * 100) / 100 : 0, schedule: sched, earlyEntry: early, profile, closeAtEnd };
+  const limits = RISK_PROFILES[profile];
   const dirty = JSON.stringify(next) !== opKey;
   const running = control ? !control.stopAll && !control.disconnect && control.halt === "none" : false;
   const stateText = !control
     ? "estado desconhecido"
     : control.stopAll
-      ? "TUDO PARADO (use Religar tudo na barra de controle)"
+      ? "DESLIGADO — operações fechadas e fora da Binance"
       : control.disconnect
         ? "conta desconectada"
         : control.halt === "emergency"
           ? "em EMERGÊNCIA"
           : control.halt === "pause"
-            ? "finalizado (não abre operações)"
+            ? "pausado (não abre operações)"
             : op.tradeValueUsd > 0
-              ? "INICIADO — pode abrir operações"
-              : "iniciado, mas valor por operação = 0 (só sinaliza)";
+              ? "LIGADO — pode abrir operações"
+              : "ligado, mas valor por operação = 0 (só sinaliza)";
 
   async function run(fn: () => Promise<{ ok: boolean; error?: string; errors?: string[] }>, okText: string) {
     if (!token) return setMsg({ ok: false, text: "Destrave (30 min) ou digite a senha de administrador." });
@@ -74,10 +82,17 @@ export function RobotOperationPanel({ settings, saveSettings, control, saveContr
   const startStop = (start: boolean) =>
     run(async () => {
       if (!control) return { ok: false, error: "Estado do robô ainda não carregou." };
-      if (control.stopAll) return { ok: false, error: "Tudo está parado: use Religar tudo na barra de controle primeiro." };
       const r = await saveControl({ ...control, halt: start ? "none" : "pause", disconnect: false }, token);
       return r.ok ? { ok: true } : { ok: false, error: r.error };
-    }, start ? "Robô iniciado. Ele confirma em até ~10 s." : "Robô finalizado: não abre mais operações (as abertas seguem com stop).");
+    }, start ? "Robô ligado. Ele confirma em até ~10 s." : "Robô pausado: não abre mais operações (as abertas seguem com stop).");
+
+  /** Depois de desligar, volta sempre PAUSADO: ligar para operar é um segundo clique. */
+  const wake = () =>
+    run(async () => {
+      if (!control) return { ok: false, error: "Estado do robô ainda não carregou." };
+      const r = await saveControl({ ...control, halt: "pause", disconnect: false, stopAll: false }, token);
+      return r.ok ? { ok: true } : { ok: false, error: r.error };
+    }, "Religando, ainda pausado. Quando quiser que ele opere, clique em Ligar robô.");
 
   /** Robô parado: desconecta a conta E para a coleta/envio de dados (é o PARAR TUDO). */
   const disconnectAll = () =>
@@ -86,7 +101,7 @@ export function RobotOperationPanel({ settings, saveSettings, control, saveContr
       const r = await saveControl({ ...control, halt: "emergency", disconnect: true, stopAll: true }, token);
       if (r.ok) setConfirmOff(false);
       return r.ok ? { ok: true } : { ok: false, error: r.error };
-    }, "Conta desconectada e envio de dados parado. Para voltar: Religar tudo na barra de controle (volta pausado).");
+    }, "Desligando: o robô fecha as operações que abriu e sai da Binance.");
 
   const saveOp = () =>
     run(async () => {
@@ -102,38 +117,35 @@ export function RobotOperationPanel({ settings, saveSettings, control, saveContr
         <span style={{ fontSize: 13, color: running && op.tradeValueUsd > 0 ? "var(--bullish)" : "var(--text-muted)", fontWeight: 600 }}>{stateText}</span>
       </div>
       <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
-        <button type="button" className="btn btn-primary" disabled={!editable || busy || !control || control.stopAll || running} onClick={() => void startStop(true)} style={{ minWidth: 150 }}>
-          ▶ Iniciar robô
+        <button type="button" className="btn btn-primary" disabled={!editable || busy || !control || running} onClick={() => void (control?.stopAll ? wake() : startStop(true))} style={{ minWidth: 150 }}>
+          {control?.stopAll ? "Religar (volta pausado)" : "▶ Ligar robô"}
         </button>
         <button type="button" className="btn" disabled={!editable || busy || !control || control.stopAll || !running} onClick={() => void startStop(false)} style={{ minWidth: 150 }}>
-          ■ Finalizar robô
+          ❚❚ Pausar robô
         </button>
-        {control && !running && !control.stopAll && !confirmOff && (
+        {control && !control.stopAll && !confirmOff && (
           <button
             type="button"
             className="btn"
             disabled={!editable || busy}
             onClick={() => setConfirmOff(true)}
             style={{ borderColor: "var(--bearish)", color: "var(--bearish)", fontWeight: 600 }}
-            title="Sai da conta da Binance e para de coletar e enviar dados (Railway → painel)."
+            title="Fecha as operações do robô, sai da conta da Binance e para de ler o mercado."
           >
-            🔌 Desconectar conta
+            ⏻ Desligar robô
           </button>
-        )}
-        {control?.stopAll && (
-          <span style={{ fontSize: 12, fontWeight: 600, color: "var(--text-muted)", alignSelf: "center" }}>🔌 Conta desconectada · envio de dados parado</span>
         )}
       </div>
       {confirmOff && control && !control.stopAll && (
-        <div role="alertdialog" aria-label="Confirmar desconexão" style={{ display: "flex", flexDirection: "column", gap: 6, padding: 10, border: "1px solid var(--bearish)", borderRadius: "var(--radius)" }}>
-          <strong style={{ fontSize: 13 }}>Desconectar a conta e parar o envio de dados?</strong>
+        <div role="alertdialog" aria-label="Confirmar desligamento" style={{ display: "flex", flexDirection: "column", gap: 6, padding: 10, border: "1px solid var(--bearish)", borderRadius: "var(--radius)" }}>
+          <strong style={{ fontSize: 13 }}>Desligar o robô?</strong>
           <span style={{ fontSize: 12, color: "var(--text-muted)" }}>
-            O robô fecha as posições que ele abriu, sai da conta da Binance, para de ler velas e de enviar dados ao painel. Depois de 1 minuto ele
-            também para de consultar o painel. Para voltar: Religar tudo (volta pausado) e, se passou de 1 min, reiniciar o serviço no Railway.
+            Ele fecha a mercado as operações que abriu, sai da conta da Binance e para de ler o mercado. Operações que você abriu à mão na Binance não
+            são tocadas. Para voltar, clique em Religar: ele volta pausado. Sem STOP_WAKE_MINUTES no Railway, depois de 1 minuto também é preciso reiniciar o serviço lá.
           </span>
           <div style={{ display: "flex", gap: 6 }}>
             <button type="button" className="btn" disabled={busy || !token} onClick={() => void disconnectAll()} style={{ background: "var(--bearish)", borderColor: "var(--bearish)", color: "#fff", fontWeight: 600 }}>
-              {busy ? "Desconectando…" : "Desconectar e parar envio"}
+              {busy ? "Desligando…" : "Fechar tudo e desligar"}
             </button>
             <button type="button" className="btn" onClick={() => setConfirmOff(false)} disabled={busy}>
               Cancelar
@@ -143,24 +155,42 @@ export function RobotOperationPanel({ settings, saveSettings, control, saveContr
         </div>
       )}
 
+      <fieldset style={{ border: 0, padding: 0, margin: 0, display: "flex", flexDirection: "column", gap: 6 }}>
+        <legend style={{ fontSize: 12, padding: 0, marginBottom: 4 }}>Modelo do robô</legend>
+        <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+          {(Object.keys(RISK_PROFILES) as RiskProfileId[]).map((id) => (
+            <button key={id} type="button" className="chip-toggle" aria-pressed={profile === id} onClick={() => setProfile(id)}>
+              {PROFILE_NAME[id]}
+            </button>
+          ))}
+        </div>
+        <span style={{ fontSize: 12, color: "var(--text-muted)" }}>
+          Arrisca até {n(limits.riskPerTradePct)}% da banca por operação · para no dia ao perder {n(limits.maxDailyLossPct)}% · até {limits.maxOpenPositions} aberta(s) ao mesmo tempo · até {limits.maxTradesPerDay} por dia · pausa de {limits.cooldownMin} min depois de uma perda
+        </span>
+      </fieldset>
+
       <div style={{ display: "flex", gap: 12, flexWrap: "wrap", alignItems: "flex-end" }}>
         <label style={{ display: "flex", flexDirection: "column", gap: 4, fontSize: 12 }}>
-          Valor por operação (USDT)
+          Valor de cada entrada (USDT)
           <input className="field-input" inputMode="decimal" value={value} onChange={(e) => setValue(e.target.value)} style={{ width: 140, borderColor: valueOk ? undefined : "var(--bearish)" }} />
         </label>
         <label style={{ display: "flex", gap: 6, alignItems: "center", fontSize: 12 }}>
           <input type="checkbox" checked={sched.enabled} onChange={(e) => setSched({ ...sched, enabled: e.target.checked })} />
-          Operar só no horário
+          Ligar e desligar por horário
         </label>
         <label style={{ display: "flex", flexDirection: "column", gap: 4, fontSize: 12 }}>
-          Início (Brasília)
+          Liga às (Brasília)
           <input className="field-input" type="time" value={sched.start} onChange={(e) => setSched({ ...sched, start: e.target.value })} disabled={!sched.enabled} style={{ width: 110 }} />
         </label>
         <label style={{ display: "flex", flexDirection: "column", gap: 4, fontSize: 12 }}>
-          Fim (Brasília)
+          Desliga às (Brasília)
           <input className="field-input" type="time" value={sched.end} onChange={(e) => setSched({ ...sched, end: e.target.value })} disabled={!sched.enabled} style={{ width: 110 }} />
         </label>
       </div>
+      <label style={{ display: "flex", gap: 6, alignItems: "flex-start", fontSize: 12 }}>
+        <input type="checkbox" checked={closeAtEnd} disabled={!sched.enabled} onChange={(e) => setCloseAtEnd(e.target.checked)} style={{ marginTop: 3 }} />
+        <span>Na hora de desligar, fechar a mercado as operações que o robô abriu. Desmarcado, elas seguem com stop e alvo.</span>
+      </label>
       <label style={{ display: "flex", gap: 6, alignItems: "flex-start", fontSize: 12 }}>
         <input type="checkbox" checked={early} onChange={(e) => setEarly(e.target.checked)} style={{ marginTop: 3 }} />
         <span>
@@ -177,7 +207,7 @@ export function RobotOperationPanel({ settings, saveSettings, control, saveContr
         )}
         {admin.token && <span style={{ fontSize: 12, color: "var(--bullish)" }}>🔓 Destravado</span>}
         <button type="button" className="btn btn-primary" disabled={!editable || busy || !dirty || !valueOk || (sched.enabled && !schedOk)} onClick={() => void saveOp()}>
-          {busy ? "Salvando…" : "Salvar valor e horário"}
+          {busy ? "Salvando…" : "Salvar modelo, valor e horário"}
         </button>
       </div>
       {!schedOk && sched.enabled && <div style={{ fontSize: 11, color: "var(--bearish)" }}>Horário inválido: início e fim em HH:MM e diferentes.</div>}
@@ -187,8 +217,8 @@ export function RobotOperationPanel({ settings, saveSettings, control, saveContr
         </div>
       )}
       <div style={{ fontSize: 11, color: "var(--text-muted)" }}>
-        Valor 0 = o robô só sinaliza. O valor é um teto por operação: se o risco por operação do Railway (RISK_PER_TRADE_PCT) pedir uma posição
-        menor, vale a menor. Fora do horário o robô não abre nada novo; posições abertas continuam com stop e alvo.
+        Valor 0 = o robô só sinaliza. O valor é um teto: se o risco do modelo pedir uma entrada menor, vale a menor. O robô usa só o saldo livre da
+        banca (1×, margem isolada): não toma empréstimo e não tem acesso a cartão. Nenhum modelo libera estratégia reprovada no backtest.
       </div>
     </section>
   );

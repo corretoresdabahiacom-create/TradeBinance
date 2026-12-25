@@ -11,11 +11,13 @@ export type ControlSaveResult = { ok: true } | { ok: false; error: string };
  * mostra o novo estado na hora; o robô confirma em até ~10 s por um evento.
  */
 export function useBotControl() {
+  const [open, setOpen] = useState(false);
   const s = usePolling(
     (signal) => apiRequest<{ control: ControlState; updatedAt: number | null; editable: boolean; bots?: BotStatusRow[] }>("/api/bot/control", { signal }),
-    15_000,
+    open ? 5_000 : 15_000, // operação aberta: a lista ao vivo acompanha de perto
     []
   );
+  useEffect(() => setOpen((s.data?.bots ?? []).some((b) => (b.positions ?? []).length > 0)), [s.data]);
   const [override, setOverride] = useState<{ control: ControlState; updatedAt: number } | null>(null);
   useEffect(() => setOverride(null), [s.data]);
 

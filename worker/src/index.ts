@@ -43,7 +43,7 @@ import type { OrderFlowCandle } from "./engines/order-flow/order-flow-engine";
 import type { GatewayDiagnostics } from "./types/market-data";
 
 /**
- * Worker do Trade Binance — 100% sem estado (sem Durable Objects, plano
+ * Worker do Robô Trader IA — 100% sem estado (sem Durable Objects, plano
  * grátis). Nunca fala com a Binance: o connector (processo Node.js no
  * Railway) agrega os negócios reais em barras de 1 minuto e as envia
  * para cá. Todo o resto (diagnóstico, análise, backtest, robô, padrões,
@@ -84,7 +84,7 @@ export interface Env {
 // IMPORTANTE: o arquivo principal do Worker só pode exportar o handler
 // (export default). Qualquer outro export (constante, função) faz o
 // runtime da Cloudflare recusar o Worker ao iniciar.
-const WORKER_VERSION = "2026.12.25";
+const WORKER_VERSION = "2026.12.25b";
 
 const RATE_LIMIT_WINDOW_MS = 60_000;
 const RATE_LIMIT_MAX_REQUESTS = 120;
@@ -701,7 +701,9 @@ async function handleControlGet(ctx: Ctx): Promise<Response> {
   // orders: entradas manuais da conta demo esperando o robô (só quando o Paper pode recebê-las).
   const paperOn = !(control.stopAll || control.disconnect || (control.mode ?? "paper") !== "paper");
   const now = Date.now();
-  const orders = paperOn ? await ctx.stores.orders.pending(now).catch(() => []) : [];
+  // Abortar chega ao robô em qualquer modo; entrar, só no Paper.
+  const waiting = control.stopAll || control.disconnect ? [] : await ctx.stores.orders.pending(now).catch(() => []);
+  const orders = paperOn ? waiting : waiting.filter((o) => o.action === "close");
   // Próxima ordem agendada: o robô acorda na hora certa para buscá-la (mesmo com o painel fechado).
   const nextOrderAt = paperOn
     ? ((await ctx.stores.orders.scheduled(now).catch(() => [])).map((o) => o.executeAt ?? 0).find((t) => t > now + 30_000) ?? null)
@@ -719,8 +721,9 @@ async function orderGate(ctx: Ctx): Promise<Response | null> {
   return null;
 }
 
-async function orderModeProblem(ctx: Ctx, scheduled: boolean): Promise<string | null> {
+async function orderModeProblem(ctx: Ctx, scheduled: boolean, close = false): Promise<string | null> {
   const { control } = await ctx.stores.control.get();
+  if (close) return control.stopAll || control.disconnect ? "O robô já está fora da conta: as operações dele foram fechadas ao desligar. Confira na Binance." : null;
   if ((control.mode ?? "paper") !== "paper") return "Operação manual só existe no modo Paper (conta demo).";
   if (control.stopAll && !scheduled) return "Tudo está parado (PARAR TUDO). Use Religar tudo primeiro.";
   if ((control.disconnect || control.halt === "emergency") && !scheduled) return "Emergência/conta desconectada: nenhuma entrada, nem manual.";
@@ -736,7 +739,7 @@ async function handleOrderPost(ctx: Ctx): Promise<Response> {
   const now = Date.now();
   const v = validateNewOrder((parsed.body as { order?: unknown } | null)?.order, now);
   if (!v.ok) return json({ error: v.error }, 400);
-  const problem = await orderModeProblem(ctx, v.order.executeAt !== null);
+  const problem = await orderModeProblem(ctx, v.order.executeAt !== null, v.order.action === "close");
   if (problem) return json({ error: problem }, 409);
   const order = await ctx.stores.orders.add(v.order, now);
   if (!order) {
@@ -1103,8 +1106,8 @@ async function route(
     const known = isIngest(request, env) || isAdmin(request, env) || (Boolean(env.READ_TOKEN) && bearer(request, env.READ_TOKEN));
     return json(
       known
-        ? { ok: true, app: "Trade Binance", version: WORKER_VERSION, database: env.DB ? "d1" : "memory", ingestConfigured: Boolean(env.INGEST_TOKEN), adminConfigured: adminEnabled(env), readProtected: Boolean(env.READ_TOKEN) }
-        : { ok: true, app: "Trade Binance", version: WORKER_VERSION }
+        ? { ok: true, app: "Robô Trader IA", version: WORKER_VERSION, database: env.DB ? "d1" : "memory", ingestConfigured: Boolean(env.INGEST_TOKEN), adminConfigured: adminEnabled(env), readProtected: Boolean(env.READ_TOKEN) }
+        : { ok: true, app: "Robô Trader IA", version: WORKER_VERSION }
     );
   }
   if (/^\/api\/ingest\/[A-Za-z0-9]+\/trades$/.test(url.pathname)) {

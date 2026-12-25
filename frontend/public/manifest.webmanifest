@@ -1,6 +1,6 @@
 {
-  "name": "Trade Binance",
-  "short_name": "Trade Binance",
+  "name": "Robô Trader IA",
+  "short_name": "Robô Trader IA",
   "description": "Análise de fluxo e robô de sinais para Binance USDⓈ-M Futures.",
   "lang": "pt-BR",
   "start_url": "/",

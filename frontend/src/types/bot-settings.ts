@@ -1,7 +1,7 @@
 /** Espelho (só tipos) de connector/src/patterns/settings.ts — a validação de verdade fica no Worker. */
 export type ProfileId = "equilibrado" | "alta_assertividade";
 export type IndicatorId = "trend" | "rsi" | "volatility" | "volume" | "rangepos" | "funding";
-export type StrategyToggle = "range_breakout" | "liquidity_sweep" | "funding_extreme" | "capitulation_reversal" | "volatility_squeeze" | "sr_candle";
+export type StrategyToggle = "range_breakout" | "liquidity_sweep" | "funding_extreme" | "capitulation_reversal" | "volatility_squeeze" | "sr_candle" | "turtle_breakout";
 
 export interface PatternProfile {
   targetR: number;
@@ -31,9 +31,19 @@ export interface OperationSettings {
   schedule: { enabled: boolean; start: string; end: string };
   /** Entrar com a vela em movimento (só combinações aprovadas no teste com velas de 1 min reais). */
   earlyEntry: boolean;
+  profile: RiskProfileId;
+  /** No fim do horário, fecha as posições que o robô abriu. */
+  closeAtEnd: boolean;
 }
 
-export const DEFAULT_OPERATION: OperationSettings = { tradeValueUsd: 0, schedule: { enabled: false, start: "09:00", end: "18:00" }, earlyEntry: false };
+export type RiskProfileId = "conservador" | "moderado" | "agressivo";
+export const RISK_PROFILES: Record<RiskProfileId, { riskPerTradePct: number; maxDailyLossPct: number; maxOpenPositions: number; maxTradesPerDay: number; cooldownMin: number }> = {
+  conservador: { riskPerTradePct: 0.25, maxDailyLossPct: 1, maxOpenPositions: 1, maxTradesPerDay: 3, cooldownMin: 120 },
+  moderado: { riskPerTradePct: 0.5, maxDailyLossPct: 2, maxOpenPositions: 2, maxTradesPerDay: 6, cooldownMin: 60 },
+  agressivo: { riskPerTradePct: 1, maxDailyLossPct: 4, maxOpenPositions: 3, maxTradesPerDay: 12, cooldownMin: 30 },
+};
+
+export const DEFAULT_OPERATION: OperationSettings = { tradeValueUsd: 0, schedule: { enabled: false, start: "09:00", end: "18:00" }, earlyEntry: false, profile: "moderado", closeAtEnd: false };
 
 export const PROFILE_LABELS: Record<ProfileId, string> = {
   equilibrado: "Equilibrado (alvo 1R)",
@@ -64,6 +74,7 @@ export const STRATEGY_LABELS: Record<StrategyToggle, string> = {
   capitulation_reversal: "Reversão por capitulação",
   volatility_squeeze: "Compressão de volatilidade",
   sr_candle: "Vela em suporte/resistência",
+  turtle_breakout: "Rompimento das Tartarugas",
 };
 
 export const PATTERN_LABELS: Record<string, string> = {
@@ -86,4 +97,5 @@ export const PATTERN_LABELS: Record<string, string> = {
   "strategy:capitulation_reversal": "Sinal: capitulação",
   "strategy:volatility_squeeze": "Sinal: compressão",
   "strategy:sr_candle": "Sinal: vela em suporte/resistência",
+  "strategy:turtle_breakout": "Sinal: rompimento das Tartarugas",
 };

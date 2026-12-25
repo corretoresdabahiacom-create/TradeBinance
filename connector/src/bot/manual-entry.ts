@@ -52,7 +52,7 @@ export function planManualEntry(i: ManualInput): ManualPlan {
   if (leverage > i.maxLeverage) {
     return {
       ok: false,
-      reason: `Valor de ${notional.toFixed(2)} USDT é grande demais para o saldo livre de ${i.freeBalance.toFixed(2)} (exigiria ${leverage}× e o máximo é ${i.maxLeverage}×).`,
+      reason: `Valor de ${notional.toFixed(2)} USDT passa do que há na banca (saldo livre ${i.freeBalance.toFixed(2)}, dos quais até ${MARGIN_USAGE * 100}% por entrada). O robô nunca usa dinheiro emprestado.`,
     };
   }
   const liquidationBufferPct = (100 / leverage - 1) * 0.7;

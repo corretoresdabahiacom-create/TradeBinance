@@ -37,6 +37,17 @@ export function describeControl(c: ControlState): ControlLabel {
 
 /** Status que cada connector envia ao Worker (um por símbolo coletado). */
 export type BotState = "running" | "paused" | "emergency" | "disconnected" | "stopped" | "collecting";
+export interface LivePosition {
+  symbol: string;
+  direction: "LONG" | "SHORT";
+  quantity: number;
+  entryPrice: number;
+  stop: number;
+  target: number;
+  interval: string;
+  strategyId: string;
+  openedAt: number;
+}
 export interface BotStatusRow {
   botId: string;
   mode: TradingMode | null;
@@ -45,6 +56,8 @@ export interface BotStatusRow {
   intervals: string[];
   strategies: string[];
   openPositions: number;
+  /** Ausente enquanto o Worker não for atualizado. */
+  positions?: LivePosition[];
   startedAt: number | null;
   seenAt: number;
   /** Tempos medidos pelo connector (ms; slippage em %). */

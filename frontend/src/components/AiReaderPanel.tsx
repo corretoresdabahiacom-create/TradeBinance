@@ -244,7 +244,7 @@ export function AiReaderPanel({ editable, robotOnline }: { editable: boolean; ro
         </details>
       )}
       <div style={{ ...muted, fontSize: 11 }}>
-        Só avisa, nunca envia ordem. O acerto real aparece em Robô e sinais → Sinais catalogados → “Medir o que cada sinal teria dado”, nas linhas “IA confirmou” e “IA recusou”.
+        Só avisa, nunca envia ordem. O acerto real aparece em Sinais e histórico do robô → Sinais catalogados → “Medir o que cada sinal teria dado”, nas linhas “IA confirmou” e “IA recusou”.
       </div>
     </section>
   );

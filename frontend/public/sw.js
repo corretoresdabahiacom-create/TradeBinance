@@ -1,4 +1,4 @@
-/* Service worker do Trade Binance — só para o app poder ser instalado e abrir
+/* Service worker do Robô Trader IA — só para o app poder ser instalado e abrir
  * a "casca" sem internet. NUNCA guarda dados: chamadas ao Worker (outro
  * domínio) e qualquer /api passam direto para a rede, então nada financeiro
  * fica velho no cache. */
@@ -77,7 +77,7 @@ self.addEventListener("push", (event) => {
     options.tag = d.tag;
     options.renotify = true;
   }
-  const tasks = [self.registration.showNotification(d.title || "Trade Binance", options)];
+  const tasks = [self.registration.showNotification(d.title || "Robô Trader IA", options)];
   if (self.navigator && self.navigator.setAppBadge) tasks.push(self.navigator.setAppBadge().catch(() => undefined));
   event.waitUntil(Promise.all(tasks));
 });

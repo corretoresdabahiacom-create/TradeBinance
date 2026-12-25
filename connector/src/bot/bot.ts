@@ -11,7 +11,7 @@ import { buildEarlyReport, detectEarly, EARLY_CHECKPOINTS, partialBar } from "..
 import { makeFundingLookup } from "../backtest/engine";
 import { decisionToSignal, directionLabel, PatternEngine, type PendingBase } from "../patterns/engine";
 import { SettingsSource, uploadOccurrences } from "../patterns/worker-sync";
-import { DEFAULT_OPERATION, DEFAULT_SETTINGS, insideSchedule, type BotSettings, type OperationSettings } from "../patterns/settings";
+import { DEFAULT_OPERATION, DEFAULT_SETTINGS, insideSchedule, RISK_PROFILES, type BotSettings, type OperationSettings } from "../patterns/settings";
 import type { Candle, StrategySignal } from "../signals/types";
 import { logger } from "../logger";
 import { ControlSource, DEFAULT_CONTROL, type AutoEntryRequest, type ControlState, type ManualOrderRequest } from "./control";
@@ -39,8 +39,14 @@ import type { OrderPlan } from "./sizing";
 const LOOP_MS = 20_000;
 /** Tempos aceitos na entrada manual e no programador (mesmo fora de BOT_INTERVALS). */
 export const MANUAL_INTERVALS = ["5m", "15m", "1h"];
-/** A Binance leva algumas centenas de ms para fechar a vela no REST: o ciclo roda logo depois disso. */
-const CLOSE_GRACE_MS = 1_200;
+/** Velas pedidas a cada leitura: cobre a estratégia que olha mais longe (200), para o robô ver o mesmo que o backtest. */
+const KLINES = 250;
+/** O ciclo roda logo depois de a vela fechar; se a Binance ainda não a entregou, tenta de novo em seguida. */
+const CLOSE_GRACE_MS = 200;
+const CLOSE_RETRY_MS = 250;
+const CLOSE_RETRY_WINDOW_MS = 5_000;
+/** Pedido de fechar TODAS as posições do robô (vai no lugar do símbolo). */
+export const ALL_POSITIONS = "TODAS";
 /** Painel aberto há pouco (alguém olhando): o robô consulta o painel mais rápido, para a entrada manual sair logo. */
 const FAST_CONTROL_POLL_MS = 2_000;
 const APP_SEEN_FRESH_MS = 3 * 60_000;
@@ -64,6 +70,15 @@ export function chaseProblem(direction: "LONG" | "SHORT", signalPrice: number, s
   if (moveR > MAX_CHASE_R) return `Entrada atrasada: desde o sinal o preço já andou ${pct.toFixed(2)}% a favor (${moveR.toFixed(2)}R); entrar agora pioraria risco/retorno.`;
   if (moveR < -MAX_ADVERSE_R) return `Preço já andou ${pct.toFixed(2)}% contra desde o sinal (${(-moveR).toFixed(2)}R rumo ao stop); sinal descartado.`;
   return null;
+}
+
+/**
+ * Velas fechadas. A resposta já trazer a vela SEGUINTE prova que a anterior é definitiva; sem essa prova, espera 1 s de
+ * folga no relógio da Binance. É o que permite decidir dezenas de milésimos depois do fechamento, sem repintura.
+ */
+export function finalCandles(raw: Candle[], serverNow: number): Candle[] {
+  const newest = raw.length ? raw[raw.length - 1].openTime : 0;
+  return raw.filter((c) => c.openTime < newest ? c.closeTime < serverNow : c.closeTime < serverNow - 1000);
 }
 
 /** Registra os tempos reais de cada chamada à Binance (ver latency.ts). */
@@ -136,6 +151,7 @@ export class TradingBot {
   private readonly guards = new Map<string, GuardTicket>();
   private readonly guardAlertAt = new Map<string, number>();
   private tickInFlight: Promise<void> | null = null;
+  private readonly prefetched = new Map<string, Promise<Candle[]>>();
   private eligible = new Set<string>();
   private eligibilityAt = 0;
   /** Combinações aprovadas no teste da vela em movimento (velas de 1 min reais). */
@@ -205,11 +221,12 @@ export class TradingBot {
   }
 
   private get limits(): RiskLimits {
+    const p = RISK_PROFILES[this.operation.profile];
     return {
-      maxDailyLossPct: this.cfg.maxDailyLossPct,
-      maxOpenPositions: this.cfg.maxOpenPositions,
-      maxTradesPerDay: this.cfg.maxTradesPerDay,
-      cooldownAfterLossMs: this.cfg.cooldownAfterLossMs,
+      maxDailyLossPct: Math.min(this.cfg.maxDailyLossPct, p.maxDailyLossPct),
+      maxOpenPositions: Math.min(this.cfg.maxOpenPositions, p.maxOpenPositions),
+      maxTradesPerDay: Math.min(this.cfg.maxTradesPerDay, p.maxTradesPerDay),
+      cooldownAfterLossMs: Math.max(this.cfg.cooldownAfterLossMs, p.cooldownMin * 60_000),
       killSwitch: this.cfg.killSwitch,
     };
   }
@@ -231,7 +248,7 @@ export class TradingBot {
   /** Motivo para NÃO abrir posição agora pelo que o usuário definiu no painel (valor 0 ou fora do horário). */
   private operationBlocks(now: number): string | null {
     const op = this.operation;
-    if (!(op.tradeValueUsd > 0)) return "Valor por operação = 0 no aplicativo: o robô só sinaliza. Defina o valor em Robô e sinais.";
+    if (!(op.tradeValueUsd > 0)) return "Valor por operação = 0 no aplicativo: o robô só sinaliza. Defina em Modelo, valor das entradas e horário.";
     if (!insideSchedule(op.schedule, now)) return `Fora do horário de operação (${op.schedule.start}–${op.schedule.end}, Brasília): só sinal.`;
     return null;
   }
@@ -444,6 +461,17 @@ export class TradingBot {
       intervals: [...this.cfg.intervals],
       strategies,
       openPositions: this.positions.size,
+      positions: [...this.positions.values()].map((p) => ({
+        symbol: p.symbol,
+        direction: p.direction,
+        quantity: Number(p.quantity),
+        entryPrice: p.entryPrice,
+        stop: Number(p.stopTrigger),
+        target: Number(p.targetTrigger),
+        interval: p.interval,
+        strategyId: p.strategyId,
+        openedAt: p.openedAt,
+      })),
       startedAt: this.startedAt,
       latency: latency.snapshot(),
     };
@@ -469,6 +497,7 @@ export class TradingBot {
     if (this.cfg.mode !== "paper" && (await this.trading.isHedgeMode())) {
       throw new Error("A conta está em Hedge Mode. O bot exige One-way Mode (Binance Futures → Preferências → Modo de Posição).");
     }
+    if (this.cfg.mode === "live") await this.checkKeyPermissions();
     // Conta demo: relê o saldo guardado e volta a acompanhar as posições simuladas que estavam abertas.
     const restored = (await this.executor.reload?.()) ?? [];
     const balance = await this.executor.balance();
@@ -481,6 +510,20 @@ export class TradingBot {
     }
     await this.reconcile(atStartup);
     this.accountReady = true;
+  }
+
+  /** Dinheiro real: chave que pode sacar ou tomar empréstimo (margem) é recusada — o robô não precisa de nenhuma das duas. */
+  private async checkKeyPermissions(): Promise<void> {
+    let k;
+    try {
+      k = await this.trading.keyPermissions();
+    } catch (err) {
+      this.events.emit(this.primarySymbol, "error", "warning", `Não consegui conferir as permissões da chave da Binance (${(err as Error).message}). Confira você: saque e margem precisam estar desligados.`);
+      return;
+    }
+    const bad = [k.enableWithdrawals && "saque", k.enableMargin && "margem/empréstimo"].filter(Boolean);
+    if (bad.length) throw new Error(`Chave da Binance RECUSADA: ela permite ${bad.join(" e ")}. Crie outra só com Leitura e Futuros.`);
+    if (!k.ipRestrict) this.events.emit(this.primarySymbol, "error", "warning", "A chave da Binance aceita qualquer IP. Restrinja ao IP do Railway para ninguém mais conseguir usá-la.");
   }
 
   /** Entradas novas bloqueadas pelo aplicativo (pausa, emergência ou conta desconectada)? */
@@ -502,7 +545,7 @@ export class TradingBot {
   private autoDoneFor = 0;
 
   /**
-   * Ordens MANUAIS do painel (só conta demo): entrar agora, entrar num horário agendado (com saída agendada opcional) ou
+   * Ordens MANUAIS do painel: abortar vale em qualquer modo; entrar, só na conta demo. Entrar agora, entrar num horário agendado (com saída agendada opcional) ou
    * fechar a posição. Cada pedido é executado no máximo uma vez; agendado é executado no horário exato.
    */
   private async handleManualOrders(): Promise<void> {
@@ -540,9 +583,16 @@ export class TradingBot {
     await this.postManualResult(o.id, result);
   }
 
-  /** Saída MANUAL: fecha a mercado a posição aberta do símbolo (do robô ou manual) na conta demo. */
+  /** ABORTAR: fecha a mercado a posição do símbolo (ou todas), em qualquer modo. Só as que o robô abriu ou acompanha. */
   private async runManualClose(symbol: string, reason = "manual"): Promise<{ ok: boolean; message: string }> {
-    if (this.cfg.mode !== "paper") return { ok: false, message: "saída manual pelo painel só existe no modo Paper." };
+    if (symbol === ALL_POSITIONS) {
+      const open = [...this.positions.keys()];
+      if (open.length === 0) return { ok: false, message: "não há operação aberta." };
+      const done: Array<{ ok: boolean; message: string }> = [];
+      // Uma falhar não pode deixar as outras abertas.
+      for (const s of open) done.push(await this.runManualClose(s, reason).catch((err) => ({ ok: false, message: `${s}: ${(err as Error).message}` })));
+      return { ok: done.every((d) => d.ok), message: done.map((d) => d.message).join(" | ") };
+    }
     const pos = this.positions.get(symbol);
     if (!pos) return { ok: false, message: `não há posição aberta em ${symbol}.` };
     const rules = this.rules.get(symbol);
@@ -551,7 +601,7 @@ export class TradingBot {
     this.finishClose(pos, out, Date.now());
     this.clearScheduledExit(symbol);
     if (!out.closed) return { ok: false, message: "a posição não pôde ser fechada agora; o robô tenta de novo no próximo ciclo." };
-    return { ok: true, message: `${pos.direction} fechado${out.exitPrice ? ` a ${out.exitPrice.toFixed(2)}` : ""} · resultado ${out.resultUsd.toFixed(2)} USDT` };
+    return { ok: true, message: `${symbol} ${pos.direction} fechado${out.exitPrice ? ` a ${out.exitPrice.toFixed(2)}` : ""} · resultado ${out.resultUsd.toFixed(2)} USDT` };
   }
 
   /** Saída agendada: fecha a posição no horário marcado (a vela de entrada terminou, por exemplo). */
@@ -589,11 +639,11 @@ export class TradingBot {
     if (!this.accountReady) return { ok: false, message: "a conta demo ainda não está ligada. Tente de novo em instantes." };
     const blocked = this.control.stopAll || this.control.disconnect || this.control.halt === "emergency";
     if (blocked) return { ok: false, message: "emergência, conta desconectada ou tudo parado." };
-    if (extra.auto === true && this.control.halt === "pause") return { ok: false, message: "robô pausado: use Iniciar robô (Liberar) para o programador entrar." };
+    if (extra.auto === true && this.control.halt === "pause") return { ok: false, message: "robô pausado: use Ligar robô para o programador entrar." };
     if (!this.cfg.symbols.includes(o.symbol)) return { ok: false, message: `o robô não acompanha ${o.symbol} (BOT_SYMBOLS).` };
     if (!this.cfg.intervals.includes(o.interval) && !MANUAL_INTERVALS.includes(o.interval)) return { ok: false, message: `tempo ${o.interval} não suportado.` };
     if (this.positions.has(o.symbol) || this.guards.has(o.symbol)) return { ok: false, message: `já existe uma posição em ${o.symbol}. Espere fechar.` };
-    if (this.positions.size + this.guards.size >= this.cfg.maxOpenPositions) return { ok: false, message: "limite de posições abertas atingido." };
+    if (this.positions.size + this.guards.size >= this.limits.maxOpenPositions) return { ok: false, message: "limite de posições abertas atingido." };
     const rules = this.rules.get(o.symbol);
     if (!rules) return { ok: false, message: `regras de ${o.symbol} ainda não carregadas.` };
 
@@ -703,7 +753,7 @@ export class TradingBot {
   /** Vela que está terminando (tratada como fechada com o preço deste instante) + as anteriores, e as setas das estratégias. */
   private async readArrows(cfg: AutoEntryRequest, boundary: number): Promise<{ candidates: ArrowCandidate[]; price: number | null; problem: string | null }> {
     const ms = INTERVAL_MS[cfg.interval];
-    const raw = await this.market.klines(cfg.symbol, cfg.interval, 120);
+    const raw = await this.market.klines(cfg.symbol, cfg.interval, KLINES);
     const candles = raw.filter((c) => c.openTime < boundary);
     const last = candles[candles.length - 1];
     if (!last || last.openTime !== boundary - ms) return { candidates: [], price: null, problem: "a vela atual não veio da Binance a tempo" };
@@ -926,6 +976,9 @@ export class TradingBot {
       const barOpen = Math.floor(now / ms) * ms;
       const wait = barOpen + ms + CLOSE_GRACE_MS - now;
       if (wait > 0 && wait < next) next = wait;
+      // A vela acabou de fechar e ainda falta em algum par: insiste em vez de esperar o ciclo de 20 s.
+      const missing = this.cfg.intervals.includes(i) && this.cfg.symbols.some((s) => (this.lastCandle.get(`${s}|${i}`) ?? 0) < barOpen - 1);
+      if (missing && now - barOpen < CLOSE_RETRY_WINDOW_MS) next = Math.min(next, CLOSE_RETRY_MS);
       // Pontos de checagem da vela em movimento (ex.: 5 e 10 min da vela de 15 min).
       for (const k of EARLY_CHECKPOINTS[i] ?? []) {
         const w = barOpen + k * 60_000 + CLOSE_GRACE_MS - now;
@@ -949,7 +1002,7 @@ export class TradingBot {
       this.settingsErrorAt = Date.now();
       this.events.emit(this.primarySymbol, "error", "warning", `Não foi possível ler o controle do aplicativo (${errors.join("; ")}). O robô mantém o último estado: ${this.control.halt}.`);
     }
-    if (this.cfg.mode === "paper" && !this.stopped) await this.handleManualOrders();
+    if (!this.stopped) await this.handleManualOrders();
     this.syncAutoEntry();
     if (!changed) return;
     this.controlBusy = true;
@@ -1028,18 +1081,19 @@ export class TradingBot {
    * outra origem (abertas à mão na Binance) não são tocadas — só ficam
    * garantidas com stop —, como em todo o resto do robô.
    */
-  private async flattenOwnPositions(): Promise<void> {
+  private async flattenOwnPositions(reason = "emergencia"): Promise<void> {
     const now = Date.now();
     for (const [symbol, pos] of [...this.positions]) {
+      if (reason === "fim_do_horario" && pos.strategyId === "manual") continue;
       try {
-        const out = await this.executor.closeAtMarket(pos, this.rules.get(symbol)!, "emergencia");
+        const out = await this.executor.closeAtMarket(pos, this.rules.get(symbol)!, reason);
         this.finishClose(pos, out, now);
       } catch (err) {
-        this.events.emit(symbol, "protection_failed", "critical", `Não consegui fechar ${symbol} na emergência: ${(err as Error).message}. O stop na Binance continua valendo — confira na corretora.`);
+        this.events.emit(symbol, "protection_failed", "critical", `Não consegui fechar ${symbol} (${reason}): ${(err as Error).message}. O stop na Binance continua valendo — confira na corretora.`);
       }
     }
     const others = [...this.guards.keys()];
-    if (others.length > 0) {
+    if (others.length > 0 && reason === "emergencia") {
       this.events.emit(this.primarySymbol, "control_applied", "warning", `Posição(ões) sem dono claro (${others.join(", ")}) NÃO foram fechadas pelo robô — seguem só com o stop. Confira na Binance.`);
     }
   }
@@ -1376,6 +1430,14 @@ export class TradingBot {
         }
       }
       const now = Date.now();
+      // As velas saem todas juntas no começo do ciclo: em fila, o último par esperaria todos os outros.
+      for (const s of this.cfg.symbols) {
+        for (const i of this.cfg.intervals) {
+          const p = this.trading.klines(s, i, KLINES);
+          p.catch(() => undefined); // o erro é tratado em processCombo
+          this.prefetched.set(`${s}|${i}`, p);
+        }
+      }
       const offline = this.control.disconnect || !this.accountReady;
       const balance = offline ? 0 : await this.executor.balance();
       if (!offline && rollDayIfNeeded(this.risk, now, balance)) {
@@ -1388,6 +1450,8 @@ export class TradingBot {
       if (!offline) await this.reconcile();
       // Posição que o robô "reassumiu" depois da emergência também é fechada.
       if (!offline && this.control.halt === "emergency" && this.positions.size > 0) await this.flattenOwnPositions();
+      const op = this.operation;
+      if (!offline && op.closeAtEnd && !insideSchedule(op.schedule, now) && [...this.positions.values()].some((p) => p.strategyId !== "manual")) await this.flattenOwnPositions("fim_do_horario");
 
       for (const symbol of this.cfg.symbols) {
         for (const interval of this.cfg.intervals) {
@@ -1424,13 +1488,12 @@ export class TradingBot {
   }
 
   private async processCombo(symbol: string, interval: string, now: number): Promise<void> {
-    const raw = await this.trading.klines(symbol, interval, 120);
-    // Fechado = closeTime anterior ao relógio da BINANCE, com 1 s de folga.
-    const candles: Candle[] = closedCandlesOnly(raw, this.trading.serverNow() - 1000);
+    const raw = await (this.prefetched.get(`${symbol}|${interval}`) ?? this.trading.klines(symbol, interval, KLINES));
+    const candles: Candle[] = finalCandles(raw, this.trading.serverNow());
     if (candles.length === 0) return;
 
     // 1) Acompanha a posição deste símbolo, se ela pertence a este timeframe.
-    this.recentCandles.set(`${symbol}|${interval}`, candles.slice(-60));
+    this.recentCandles.set(`${symbol}|${interval}`, candles);
     const pos = this.positions.get(symbol);
     if (pos && pos.interval === interval) await this.managePosition(pos, candles, now);
 
@@ -1580,7 +1643,7 @@ export class TradingBot {
       takeProfit: signal.takeProfit,
       balance,
       rules,
-      riskPerTradePct: this.cfg.riskPerTradePct,
+      riskPerTradePct: Math.min(this.cfg.riskPerTradePct, RISK_PROFILES[this.operation.profile].riskPerTradePct),
       maxLeverage: this.cfg.maxLeverage,
       // Valor por operação do painel é TETO: o tamanho por risco do .env continua valendo se for menor.
       maxPositionNotionalUsdt: Math.min(this.cfg.maxPositionNotionalUsdt > 0 ? this.cfg.maxPositionNotionalUsdt : Infinity, this.operation.tradeValueUsd),

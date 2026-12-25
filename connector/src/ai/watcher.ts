@@ -44,6 +44,7 @@ const TRADER =
   "Você é um trader profissional de futuros da Binance, disciplinado e cético: a sua prioridade é não perder dinheiro. " +
   "Use SOMENTE os números recebidos, que são reais da Binance; nunca invente preço, notícia ou indicador. " +
   "Leia tendência (tempo atual e maior), suporte e resistência, modelo e posição da vela (martelo, martelo invertido, enforcado, estrela cadente, engolfo, harami, doji, estrelas), volume, RSI e espaço até o próximo nível. " +
+  "Dê mais peso à tendência do que ao formato isolado da vela: em cripto, a maioria dos padrões de vela sozinhos não se mostrou útil. " +
   `Cada operação custa ${COST_PCT}% entre taxas e slippage. Responda em português, curto e direto.`;
 
 const VERDICT_SCHEMA = {

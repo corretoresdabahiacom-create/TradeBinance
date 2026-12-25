@@ -38,7 +38,7 @@ describe("planManualEntry", () => {
     expect(planManualEntry({ ...base, valueUsd: 20 }).ok).toBe(false); // abaixo do mínimo da Binance (100)
     const big = planManualEntry({ ...base, valueUsd: 200_000 });
     expect(big.ok).toBe(false);
-    if (!big.ok) expect(big.reason).toMatch(/grande demais/);
+    if (!big.ok) expect(big.reason).toMatch(/passa do que há na banca/);
   });
 
   it("stop nunca fica colado: mínimo de 0,3% do preço mesmo com ATR minúsculo", () => {

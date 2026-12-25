@@ -3,12 +3,9 @@ import { useBacktestResults } from "../hooks/useBacktestResults";
 import { BotPanel } from "./BotPanel";
 import { PatternPanel } from "./PatternPanel";
 import { BotSettingsEditor } from "./BotSettingsEditor";
-import { RobotOperationPanel } from "./RobotOperationPanel";
 import { SignalCatalog } from "./SignalCatalog";
 import { EarlyReportPanel } from "./EarlyReportPanel";
-import type { ControlState } from "../types/bot-control";
-import type { ControlSaveResult } from "../hooks/useBotControl";
-import { useBotSettings } from "../hooks/usePatternData";
+import type { useBotSettings } from "../hooks/usePatternData";
 import type { BotEvent } from "../hooks/useBotEvents";
 import type { MarketAnalysisSummary } from "../types/market-analysis";
 import { EVENT_LABEL, fmtNum, fmtPct, fmtPrice, fmtSigned, fmtTime, fmtVol } from "../lib/format";
@@ -50,13 +47,10 @@ interface Level3DetailProps {
   botEvents: BotEvent[] | null;
   botError: string | null;
   symbol?: string;
-  control?: ControlState | null;
-  saveControl?: (next: ControlState, token: string) => Promise<ControlSaveResult>;
-  controlEditable?: boolean;
+  bot: ReturnType<typeof useBotSettings>;
 }
 
-export function Level3Detail({ summary, botEvents, botError, symbol = "BTCUSDT", control = null, saveControl, controlEditable = false }: Level3DetailProps) {
-  const bot = useBotSettings();
+export function Level3Detail({ summary, botEvents, botError, symbol = "BTCUSDT", bot }: Level3DetailProps) {
   return (
     <section aria-label="Detalhamento" style={{ display: "flex", flexDirection: "column", gap: 8 }}>
       {summary && (summary.warnings ?? []).length > 0 && (
@@ -86,11 +80,8 @@ export function Level3Detail({ summary, botEvents, botError, symbol = "BTCUSDT",
         />
       </AccordionSection>
 
-      <AccordionSection title="Robô e sinais" helpId="robo-sinais">
+      <AccordionSection title="Sinais e histórico do robô" helpId="robo-sinais">
         <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
-          {saveControl && (
-            <RobotOperationPanel settings={bot.settings} saveSettings={bot.save} control={control} saveControl={saveControl} editable={bot.editable && controlEditable} />
-          )}
           <SignalCatalog />
           <EarlyReportPanel events={botEvents} />
           <BotPanel events={botEvents} error={botError} />

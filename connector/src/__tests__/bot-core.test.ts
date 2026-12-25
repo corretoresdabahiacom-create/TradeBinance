@@ -5,11 +5,12 @@ import { planOrder } from "../bot/sizing";
 import type { SymbolRules } from "../exchange/filters";
 
 describe("config — travas de segurança", () => {
-  it("padrão é paper trading, 0,5% de risco, 3x de alavancagem máxima", () => {
+  it("padrão é paper trading, sem dinheiro emprestado (1x) mesmo se o Railway pedir", () => {
     const cfg = loadBotConfig({});
     expect(cfg.mode).toBe("paper");
-    expect(cfg.riskPerTradePct).toBe(0.5);
-    expect(cfg.maxLeverage).toBe(3);
+    expect(cfg.riskPerTradePct).toBe(1); // teto; o modelo do painel (padrão moderado) aplica 0,5%
+    expect(cfg.maxLeverage).toBe(1);
+    expect(loadBotConfig({ MAX_LEVERAGE: "20" }).maxLeverage).toBe(1);
     expect(cfg.requireEligibility).toBe(true);
   });
 
@@ -37,10 +38,8 @@ describe("config — travas de segurança", () => {
     expect(() => loadBotConfig({ TRADING_MODE: "real" })).toThrow(/inválido/);
   });
 
-  it("recusa risco por operação acima de 2% e alavancagem acima de 10x", () => {
+  it("recusa risco por operação acima de 2%", () => {
     expect(() => loadBotConfig({ RISK_PER_TRADE_PCT: "5" })).toThrow();
-    expect(() => loadBotConfig({ MAX_LEVERAGE: "20" })).toThrow();
-    expect(() => loadBotConfig({ MAX_LEVERAGE: "2.5" })).toThrow();
   });
 
   it("só permite desligar a exigência de backtest em paper", () => {

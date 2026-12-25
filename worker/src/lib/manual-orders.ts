@@ -1,7 +1,7 @@
 /**
- * Ordens MANUAIS da conta demo (modo Paper): o painel pede (ADMIN_TOKEN), o robô executa e devolve o resultado.
+ * Ordens MANUAIS: entrar só na conta demo (Paper); ABORTAR ("close") vale em qualquer modo. O painel pede (ADMIN_TOKEN), o robô executa e devolve o resultado.
  *  - action "open": entra comprado/vendido (agora ou num horário agendado; saída opcional num horário).
- *  - action "close": fecha a posição aberta do símbolo a mercado.
+ *  - action "close": fecha a mercado a posição do símbolo, ou todas as do robô com o símbolo "TODAS".
  * Pedido "agora" vale 2 minutos. Agendado vale 2 minutos a partir do horário marcado. Nada antigo é executado.
  */
 export const MANUAL_ORDER_TTL_MS = 120_000;
@@ -10,6 +10,9 @@ export const DELIVER_AHEAD_MS = 30_000;
 export const MAX_SCHEDULED = 60;
 /** Pedidos "agora" esperando o robô ao mesmo tempo. */
 export const MAX_IMMEDIATE = 3;
+/** Abortar tem vagas próprias: fila cheia de entradas nunca pode impedir uma saída. */
+const MAX_IMMEDIATE_CLOSE = MAX_IMMEDIATE + 20;
+const queueLimit = (o: NewManualOrder) => (o.executeAt !== null ? MAX_SCHEDULED : o.action === "close" ? MAX_IMMEDIATE_CLOSE : MAX_IMMEDIATE);
 export const MANUAL_INTERVALS = ["5m", "15m", "1h"] as const;
 export type ManualInterval = (typeof MANUAL_INTERVALS)[number];
 export type ManualAction = "open" | "close";
@@ -190,7 +193,7 @@ export class D1ManualOrderStore implements ManualOrderStore {
           (now ? " AND execute_at IS NULL" : "") +
           ") < ?"
       )
-      .bind(id, order.symbol, order.direction, order.valueUsd, order.interval, nowMs, order.refPrice, order.maxSlippagePct, order.action, order.executeAt, order.exitAt, nowMs - MANUAL_ORDER_TTL_MS, now ? MAX_IMMEDIATE : MAX_SCHEDULED)
+      .bind(id, order.symbol, order.direction, order.valueUsd, order.interval, nowMs, order.refPrice, order.maxSlippagePct, order.action, order.executeAt, order.exitAt, nowMs - MANUAL_ORDER_TTL_MS, queueLimit(order))
       .run();
     if ((r.meta?.changes ?? 0) === 0) return null;
     await this.db.prepare("DELETE FROM manual_orders WHERE created_at < ? AND status != 'pending'").bind(nowMs - 30 * 86_400_000).run();
@@ -206,7 +209,7 @@ export class D1ManualOrderStore implements ManualOrderStore {
     await this.ensure();
     await this.expire(nowMs);
     const rs = await this.db
-      .prepare("SELECT * FROM manual_orders WHERE status = 'pending' AND COALESCE(execute_at, created_at) <= ? ORDER BY COALESCE(execute_at, created_at) LIMIT 10")
+      .prepare("SELECT * FROM manual_orders WHERE status = 'pending' AND COALESCE(execute_at, created_at) <= ? ORDER BY action = 'close' DESC, COALESCE(execute_at, created_at) LIMIT 10")
       .bind(nowMs + DELIVER_AHEAD_MS)
       .all<Row>();
     return (rs.results ?? []).map(fromRow);
@@ -254,7 +257,7 @@ export class InMemoryManualOrderStore implements ManualOrderStore {
   async add(order: NewManualOrder, nowMs: number) {
     this.expire(nowMs);
     const now = order.executeAt === null;
-    if (this.rows.filter((r) => r.status === "pending" && (!now || r.executeAt === null)).length >= (now ? MAX_IMMEDIATE : MAX_SCHEDULED)) return null;
+    if (this.rows.filter((r) => r.status === "pending" && (!now || r.executeAt === null)).length >= queueLimit(order)) return null;
     const o: ManualOrder = { id: newId(), ...order, createdAt: nowMs, status: "pending", message: null, resolvedAt: null };
     this.rows.push(o);
     return o;
@@ -263,7 +266,7 @@ export class InMemoryManualOrderStore implements ManualOrderStore {
     this.expire(nowMs);
     return this.rows
       .filter((r) => r.status === "pending" && dueAt(r) <= nowMs + DELIVER_AHEAD_MS)
-      .sort((a, b) => dueAt(a) - dueAt(b))
+      .sort((a, b) => Number(b.action === "close") - Number(a.action === "close") || dueAt(a) - dueAt(b))
       .slice(0, 10);
   }
   async scheduled(nowMs: number) {

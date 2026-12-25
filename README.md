@@ -1,4 +1,4 @@
-# Trade Binance
+# Robô Trader IA
 
 Painel de análise de fluxo (Volume Profile / Order Flow) e robô de sinais
 e execução para **Binance USDⓈ-M Futures**, com dados reais.
@@ -63,7 +63,8 @@ Configuração em `Ajuda → Avisos: Telegram, WhatsApp e notificação no celul
 - Nenhum dado simulado em produção. Sem dado real → o painel mostra `Sem dados`.
 - Nenhuma posição sem stop: o robô vigia qualquer estado incerto até ter certeza.
 - Taxa de acerto sempre com a amostra (n), a taxa ajustada e o mínimo provável.
-- Risco, alavancagem e chaves só nas variáveis do connector. O painel escolhe o modo (Paper/Testnet/Real), mas nunca concede acesso a dinheiro: sem chave e sem `LIVE_TRADING_CONFIRM` no connector, o Real não liga.
+- Só o saldo livre da banca (1×): nunca dinheiro emprestado. O modelo do painel (conservador, moderado, agressivo) nunca passa do teto do Railway.
+- Teto de risco e chaves só nas variáveis do connector. O painel escolhe o modo (Paper/Testnet/Real), mas nunca concede acesso a dinheiro: sem chave e sem `LIVE_TRADING_CONFIRM` no connector, o Real não liga.
 
 ## Passo a passo
 Está completo dentro do aplicativo (botão **Ajuda → Instalação**) e resumido aqui:

@@ -14,8 +14,8 @@ const token = process.env.INGEST_TOKEN ?? "";
 const n = new Notifier(cfg, "paper", workerUrl && token ? { workerUrl, token } : null);
 console.log(`Canais: ${channels.join(", ")}`);
 for (const [level, title, body] of [
-  ["signal", "🟠 TESTE — Sinal de compra — BTCUSDT 15m", "Este é só um teste do Trade Binance. Nenhuma operação foi feita."],
-  ["real", "🔴 TESTE — Alerta do robô em CONTA REAL", "Este é só um teste do Trade Binance. Nenhuma operação foi feita."],
+  ["signal", "🟠 TESTE — Sinal de compra — BTCUSDT 15m", "Este é só um teste do Robô Trader IA. Nenhuma operação foi feita."],
+  ["real", "🔴 TESTE — Alerta do robô em CONTA REAL", "Este é só um teste do Robô Trader IA. Nenhuma operação foi feita."],
 ] as const) {
   const r = await n.dispatch({ level, title, body, tag: `teste-${level}-${Date.now()}` }, true);
   console.log(title, "→", JSON.stringify(r));
