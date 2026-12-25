@@ -56,6 +56,7 @@ export function RobotOperationPanel({ settings, saveSettings, control, saveContr
   const [profile, setProfile] = useState(op.profile);
   const [closeAtEnd, setCloseAtEnd] = useState(op.closeAtEnd);
   const [symbols, setSymbols] = useState(op.symbols ?? []);
+  const [claudeMax, setClaudeMax] = useState(String(op.claudeMaxUsd ?? 2));
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
   const [minNote, setMinNote] = useState<{ ok: boolean; text: string } | null>(null);
@@ -73,14 +74,17 @@ export function RobotOperationPanel({ settings, saveSettings, control, saveContr
     setProfile(op.profile);
     setCloseAtEnd(op.closeAtEnd);
     setSymbols(op.symbols ?? []);
+    setClaudeMax(String(op.claudeMaxUsd ?? 2));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [opKey]);
 
   const amount = Number(value.replace(",", "."));
   const valueOk = Number.isFinite(amount) && amount >= 0 && amount <= 10_000_000;
   const schedOk = !sched.enabled || (HHMM.test(sched.start) && HHMM.test(sched.end) && sched.start !== sched.end);
-  const next: OperationSettings = { tradeValueUsd: valueOk ? Math.round(amount * 100) / 100 : 0, schedule: sched, earlyEntry: early, profile, closeAtEnd, symbols };
-  const dirty = settings !== null && JSON.stringify(next) !== JSON.stringify({ tradeValueUsd: op.tradeValueUsd, schedule: op.schedule, earlyEntry: op.earlyEntry, profile: op.profile, closeAtEnd: op.closeAtEnd, symbols: op.symbols ?? [] });
+  const claudeUsd = Number(claudeMax.replace(",", "."));
+  const claudeOk = claudeUsd >= 0 && claudeUsd <= 50; // NaN também reprova
+  const next: OperationSettings = { tradeValueUsd: valueOk ? Math.round(amount * 100) / 100 : 0, schedule: sched, earlyEntry: early, profile, closeAtEnd, symbols, claudeMaxUsd: claudeOk ? claudeUsd : 0 };
+  const dirty = settings !== null && JSON.stringify(next) !== JSON.stringify({ tradeValueUsd: op.tradeValueUsd, schedule: op.schedule, earlyEntry: op.earlyEntry, profile: op.profile, closeAtEnd: op.closeAtEnd, symbols: op.symbols ?? [], claudeMaxUsd: op.claudeMaxUsd ?? 2 });
   const robot = bots.find((b) => b.mode !== null && b.symbols.length > 0);
   /** Sem escolha salva no painel, valem as moedas que o robô está operando (BOT_SYMBOLS). */
   const shownSymbols = symbols.length > 0 ? symbols : (robot?.symbols ?? []);
@@ -196,7 +200,8 @@ export function RobotOperationPanel({ settings, saveSettings, control, saveContr
         </div>
       )}
 
-      <AiGate ai={robot?.ai} events={events} />
+      <AiGate ai={robot?.ai} events={events} limit={claudeMax} onLimit={setClaudeMax} />
+      {!claudeOk && <div role="alert" className="field-error">O limite da Claude vai de 0 a 50 dólares por mês.</div>}
 
       <hr style={{ border: 0, borderTop: "1px solid var(--border)", width: "100%", margin: 0 }} />
 
@@ -250,7 +255,7 @@ export function RobotOperationPanel({ settings, saveSettings, control, saveContr
         <input type="checkbox" checked={early} onChange={(e) => setEarly(e.target.checked)} />
         Entrar antes de a vela fechar
       </label>
-      <button type="button" className={`btn ${dirty ? "btn-primary" : ""}`} disabled={!usable || !dirty || !valueOk || !schedOk} onClick={() => void save()}>
+      <button type="button" className={`btn ${dirty ? "btn-primary" : ""}`} disabled={!usable || !dirty || !valueOk || !schedOk || !claudeOk} onClick={() => void save()}>
         {busy ? "Salvando…" : dirty ? "Salvar alterações" : "Tudo salvo"}
       </button>
       <span style={{ ...muted, fontSize: 11 }}>Usa só o saldo livre da banca, sem empréstimo. Valor 0 = só sinaliza.</span>

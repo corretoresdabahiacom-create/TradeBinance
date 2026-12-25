@@ -71,6 +71,8 @@ export interface AiStatus {
   used: number;
   max: number;
   error: string | null;
+  /** A Claude só desempata; usd = gasto do mês. Ausente = robô antigo. */
+  claude?: { key: boolean; usd: number | null; limit: number } | null;
 }
 
 export interface LatencyStat {

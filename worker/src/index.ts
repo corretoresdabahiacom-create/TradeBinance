@@ -20,6 +20,7 @@ import { D1ControlStore, InMemoryControlStore, validateControl, type ControlStor
 import { D1ManualOrderStore, InMemoryManualOrderStore, MAX_SCHEDULED, validateNewOrder, validateResult, type ManualOrder, type ManualOrderStore } from "./lib/manual-orders";
 import { D1AiWatchStore, InMemoryAiWatchStore, validateAiWatch, type AiWatchStore } from "./lib/ai-watch";
 import { D1AutoEntryStore, InMemoryAutoEntryStore, validateAutoEntry, type AutoEntryStore } from "./lib/auto-entry";
+import { D1AiSpendStore, InMemoryAiSpendStore, validateSpend, type AiSpendStore } from "./lib/ai-spend";
 import { D1PaperAccountStore, InMemoryPaperAccountStore, freshPaperAccount, validatePaperAccount, type PaperAccountStore } from "./lib/paper-account";
 import { D1BotStatusStore, InMemoryBotStatusStore, validateStatus, type BotStatusStore } from "./lib/bot-status";
 import { D1PatternStore, evaluateGroup, InMemoryPatternStore, parseOccurrence, pooledRates, type PatternStore } from "./lib/pattern-repository";
@@ -84,7 +85,7 @@ export interface Env {
 // IMPORTANTE: o arquivo principal do Worker só pode exportar o handler
 // (export default). Qualquer outro export (constante, função) faz o
 // runtime da Cloudflare recusar o Worker ao iniciar.
-const WORKER_VERSION = "2026.12.25f";
+const WORKER_VERSION = "2026.12.25g";
 
 const RATE_LIMIT_WINDOW_MS = 60_000;
 const RATE_LIMIT_MAX_REQUESTS = 120;
@@ -132,6 +133,7 @@ interface Stores {
   orders: ManualOrderStore;
   auto: AutoEntryStore;
   ai: AiWatchStore;
+  spend: AiSpendStore;
   guard: AuthGuardStore;
   audit: AuditStore;
   persistent: boolean;
@@ -151,6 +153,7 @@ const memory: Stores = {
   orders: new InMemoryManualOrderStore(),
   auto: new InMemoryAutoEntryStore(),
   ai: new InMemoryAiWatchStore(),
+  spend: new InMemoryAiSpendStore(),
   guard: new InMemoryAuthGuard(),
   audit: new InMemoryAuditStore(),
   persistent: false,
@@ -182,6 +185,7 @@ function getStores(env: Env, url: URL): Stores | null {
       orders: new D1ManualOrderStore(db),
       auto: new D1AutoEntryStore(db),
       ai: new D1AiWatchStore(db),
+      spend: new D1AiSpendStore(db),
       guard: new D1AuthGuard(db),
       audit: new D1AuditStore(db),
       persistent: true,
@@ -944,6 +948,15 @@ async function handleStatusIngest(ctx: Ctx): Promise<Response> {
   return json({ ok: true });
 }
 
+async function handleSpendPut(ctx: Ctx): Promise<Response> {
+  const parsed = await readJson(ctx.request);
+  if (!parsed.ok) return parsed.resp;
+  const spend = validateSpend(parsed.body);
+  if (!spend) return json({ error: "Envie month (AAAA-MM) e usd (0 a 10.000)." }, 400);
+  await ctx.stores.spend.put(spend);
+  return json({ ok: true });
+}
+
 async function handlePaperGet(ctx: Ctx): Promise<Response> {
   const row = await ctx.stores.paper.get();
   return json({ account: row?.account ?? null, updatedAt: row?.updatedAt ?? null });
@@ -1061,6 +1074,7 @@ const ROUTES: Route[] = [
       PUT: { access: "public", handler: (c) => handleControlPut(c) }, // a própria rota exige ADMIN_TOKEN
     },
   },
+  { pattern: /^\/api\/ingest\/ai-spend$/, methods: { GET: { access: "ingest", handler: async (c) => json({ spend: await c.stores.spend.get() }) }, POST: { access: "ingest", handler: (c) => handleSpendPut(c) } } },
   { pattern: /^\/api\/ingest\/paper-account$/, methods: { GET: { access: "ingest", handler: (c) => handlePaperGet(c) }, POST: { access: "ingest", handler: (c) => handlePaperPut(c) } } },
   { pattern: /^\/api\/bot\/paper-account$/, methods: { GET: { access: "read", handler: (c) => handlePaperGet(c) } } },
   { pattern: /^\/api\/bot\/paper-account\/reset$/, methods: { POST: { access: "public", handler: (c) => handlePaperReset(c) } } },

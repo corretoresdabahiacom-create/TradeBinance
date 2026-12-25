@@ -15,7 +15,8 @@ export function useBotControl() {
   const s = usePolling(
     (signal) => apiRequest<{ control: ControlState; updatedAt: number | null; editable: boolean; bots?: BotStatusRow[] }>("/api/bot/control", { signal }),
     open ? 5_000 : 15_000, // operação aberta: a lista ao vivo acompanha de perto
-    []
+    [],
+    true // o sinal da próxima vela precisa saber se o robô está vivo, mesmo com a aba escondida
   );
   useEffect(() => setOpen((s.data?.bots ?? []).some((b) => (b.positions ?? []).length > 0)), [s.data]);
   const [override, setOverride] = useState<{ control: ControlState; updatedAt: number } | null>(null);

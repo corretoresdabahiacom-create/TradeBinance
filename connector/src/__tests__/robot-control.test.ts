@@ -196,7 +196,7 @@ describe("IAs decidem a entrada do robô", () => {
     ask: async (_s, user) => {
       asked.push(user);
       if (decisao instanceof Error) throw decisao;
-      return { tendencia: "alta", suporte_resistencia: "livre", velas: "marubozu", indicadores: "RSI 60", decisao, motivo: "porque sim" };
+      return { tendencia: "alta", suporte_resistencia: "livre", velas: "marubozu", indicadores: "RSI 60", decisao, certeza: "ALTA", motivo: "porque sim" };
     },
   });
   const reads = (e: Reporter) => e.captured.filter((x) => x.type === "ai_read");
@@ -223,9 +223,19 @@ describe("IAs decidem a entrada do robô", () => {
     }
   });
 
+  it("robô impedido (valor 0) não entra, mas o sinal é estudado para quem opera à mão", async () => {
+    const { bot, events } = await start({ tradeValueUsd: 0, symbols: ["BTCUSDT"] }, new AiDesk([says("Gemini", "COMPRA")]), false);
+    await until(() => reads(events).length === 1);
+    expect(events.captured.find((e) => e.type === "signal")!.data!.aiPending).toBe(true);
+    expect(reads(events)[0].data).toMatchObject({ approved: true, willTrade: false, entry: { direction: "LONG", symbol: "BTCUSDT" } });
+    await new Promise((r) => setTimeout(r, 50));
+    expect(bot.snapshot().positions).toEqual([]);
+    await bot.stop();
+  });
+
   it("IA lenta não trava o robô, e pausar enquanto ela pensa impede a entrada", async () => {
     let answer: (() => void) | null = null;
-    const slow: AiProvider = { name: "Claude", model: "t", ask: () => new Promise((r) => (answer = () => r({ decisao: "COMPRA", motivo: "ok" }))) };
+    const slow: AiProvider = { name: "Claude", model: "t", ask: () => new Promise((r) => (answer = () => r({ decisao: "COMPRA", certeza: "ALTA", motivo: "ok" }))) };
     const { bot, events } = await start({ symbols: ["BTCUSDT"] }, new AiDesk([slow]), false);
     await until(() => answer !== null);
     await (bot as unknown as { tickInFlight: Promise<void> }).tickInFlight; // o ciclo terminou sem esperar a IA

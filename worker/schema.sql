@@ -132,6 +132,9 @@ CREATE TABLE IF NOT EXISTS bot_status (
   updated_at INTEGER NOT NULL
 );
 
+-- Gasto da Claude por mês (UTC), em dólar.
+CREATE TABLE IF NOT EXISTS ai_spend (month TEXT PRIMARY KEY, usd REAL NOT NULL);
+
 -- Conta DEMO do modo Paper (uma linha só): saldo virtual, resultado, taxas, funding e posições simuladas.
 CREATE TABLE IF NOT EXISTS paper_account (
   id INTEGER PRIMARY KEY CHECK (id = 1),

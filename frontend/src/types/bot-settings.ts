@@ -36,6 +36,8 @@ export interface OperationSettings {
   closeAtEnd: boolean;
   /** Moedas que o robô opera. Vazio ou ausente = as do Railway. */
   symbols?: string[];
+  /** Limite da Claude por mês, em dólar. */
+  claudeMaxUsd?: number;
 }
 
 export const MAX_SYMBOLS = 5;

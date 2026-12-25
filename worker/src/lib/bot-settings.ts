@@ -74,7 +74,11 @@ export interface OperationSettings {
   closeAtEnd: boolean;
   /** Moedas que o robô opera. Vazio = as de BOT_SYMBOLS no Railway. */
   symbols: string[];
+  /** Máximo que a Claude pode gastar por mês, em dólar. 0 = nunca consultar. */
+  claudeMaxUsd: number;
 }
+
+export const MAX_CLAUDE_USD = 50;
 
 /** Cada moeda a mais multiplica as leituras na Binance e no banco. */
 export const MAX_SYMBOLS = 5;
@@ -95,6 +99,7 @@ export const DEFAULT_OPERATION: OperationSettings = {
   profile: "moderado",
   closeAtEnd: false,
   symbols: [],
+  claudeMaxUsd: 2,
 };
 
 const HHMM = /^([01]\d|2[0-3]):[0-5]\d$/;
@@ -223,6 +228,9 @@ export function validateSettings(input: unknown): SettingsResult {
       const symbols = op.symbols ?? [];
       const symbolsOk = Array.isArray(symbols) && symbols.length <= MAX_SYMBOLS && symbols.every((s) => typeof s === "string" && /^[A-Z0-9]{2,16}USDT$/.test(s));
       if (!symbolsOk) errors.push(`Moedas inválidas (até ${MAX_SYMBOLS}, no formato BTCUSDT).`);
+      const claudeMaxUsd = op.claudeMaxUsd ?? DEFAULT_OPERATION.claudeMaxUsd;
+      const claudeOk = typeof claudeMaxUsd === "number" && claudeMaxUsd >= 0 && claudeMaxUsd <= MAX_CLAUDE_USD;
+      if (!claudeOk) errors.push(`O limite da Claude precisa ficar entre US$ 0 e US$ ${MAX_CLAUDE_USD} por mês.`);
       if (isObj(sc)) {
         operation = {
           tradeValueUsd: typeof v === "number" ? Math.round(v * 100) / 100 : 0,
@@ -230,6 +238,7 @@ export function validateSettings(input: unknown): SettingsResult {
           earlyEntry: op.earlyEntry === true,
           profile: profile as RiskProfileId,
           closeAtEnd: closeAtEnd === true,
+          claudeMaxUsd: claudeOk ? claudeMaxUsd : 0,
           symbols: symbolsOk ? [...new Set(symbols as string[])] : [],
         };
       }

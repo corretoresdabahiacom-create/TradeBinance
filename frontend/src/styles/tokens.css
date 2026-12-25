@@ -1,4 +1,7 @@
 :root {
+  /* Fundo do sinal de entrada: contraste de 4,5:1 com texto branco nos dois temas. */
+  --signal-buy: #15803d;
+  --signal-sell: #b91c1c;
   color-scheme: dark; /* controles nativos (select, number, search) no tema escuro */
   --bg: #0b0e11;
   --surface: #12161c;
@@ -609,6 +612,13 @@ button {
 .app-main {
   min-width: 0;
 }
+/* No celular acompanha a rolagem: o sinal nunca sai da tela. */
+.app-signal {
+  position: sticky;
+  top: 0;
+  z-index: 6;
+  background: var(--bg);
+}
 .app-main footer {
   font-size: 11px;
   color: var(--text-muted);
@@ -690,10 +700,5 @@ button {
   }
   .app-col--live {
     order: 3;
-  }
-  .app-tabs {
-    position: sticky;
-    top: 0;
-    z-index: 5;
   }
 }

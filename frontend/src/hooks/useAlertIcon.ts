@@ -7,15 +7,16 @@ const ICONS = { none: "/favicon.svg", signal: "/icons/icon-orange.svg", alert: "
 const PREFIX = { none: "", signal: "🟠 ", alert: "🔴 " } as const;
 
 /** Troca o ícone da aba, o título e a marca no ícone do app conforme o nível de alerta. */
-export function useAlertIcon(events: BotEvent[]): void {
-  const level = alertLevel(events);
+export function useAlertIcon(events: BotEvent[], headline: string | null = null): void {
+  const base = alertLevel(events);
+  const level = headline && base === "none" ? "signal" : base;
   useEffect(() => {
     const link = document.querySelector<HTMLLinkElement>('link[rel="icon"]');
     if (link) link.href = ICONS[level];
-    document.title = `${PREFIX[level]}Robô Trader IA`;
+    document.title = `${PREFIX[level]}${headline ?? "Robô Trader IA"}`;
     setBadge(level !== "none");
     return () => {
       document.title = "Robô Trader IA";
     };
-  }, [level]);
+  }, [level, headline]);
 }

@@ -13,12 +13,12 @@ export interface PollState<T> {
 /**
  * Consulta periódica com:
  *  - pausa enquanto a aba está escondida (não gasta a cota grátis à toa)
- *    e atualização imediata ao voltar;
+ *    e atualização imediata ao voltar; `whenHidden` mantém ligada;
  *  - espera crescente após erro (2×, até 5 min) e respeito ao Retry-After;
  *  - cancelamento da requisição em andamento ao desmontar;
  *  - o último dado bom é mantido — nunca substituído por dado inventado.
  */
-export function usePolling<T>(fetcher: (signal: AbortSignal) => Promise<T>, intervalMs: number, deps: unknown[]): PollState<T> {
+export function usePolling<T>(fetcher: (signal: AbortSignal) => Promise<T>, intervalMs: number, deps: unknown[], whenHidden = false): PollState<T> {
   const [data, setData] = useState<T | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [updatedAt, setUpdatedAt] = useState<number | null>(null);
@@ -41,7 +41,7 @@ export function usePolling<T>(fetcher: (signal: AbortSignal) => Promise<T>, inte
 
     async function run() {
       if (cancelled || running) return;
-      if (typeof document !== "undefined" && document.hidden) return; // retoma no visibilitychange
+      if (typeof document !== "undefined" && document.hidden && !whenHidden) return; // retoma no visibilitychange
       running = true;
       ctrl = new AbortController();
       try {

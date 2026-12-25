@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { loadProviders, type AiProvider } from "../ai/providers";
+import { loadClaude, loadProviders, type AiProvider } from "../ai/providers";
 import { scanMarket } from "../ai/market-scan";
 import { AiDesk, describe as resumo, parseVerdict } from "../ai/desk";
 import { AiWatcher, parseAiWatch } from "../ai/watcher";
@@ -64,7 +64,7 @@ const ai = (name: AiProvider["name"], decisao: string | Error, asked: string[] =
     asked.push(user);
     if (user.includes("Escolha os pares")) return { resumo: "ok", escolhas: [{ symbol: "AAAUSDT", motivo: "tendência" }, { symbol: "INVENTADOUSDT", motivo: "x" }] };
     if (decisao instanceof Error) throw decisao;
-    return { decisao, motivo: "porque sim" };
+    return { decisao, certeza: "ALTA", motivo: "porque sim" };
   },
 });
 
@@ -175,13 +175,18 @@ describe("conversa com Claude e ChatGPT", () => {
     const f = (async (url: string, init: RequestInit) => {
       calls.push({ url, init });
       const body = url.includes("anthropic")
-        ? { content: [{ type: "thinking", thinking: "" }, { type: "text", text: '{"decisao":"COMPRA","motivo":"a"}' }] }
+        ? { usage: { input_tokens: 5_000, output_tokens: 1_000 }, content: [{ type: "thinking", thinking: "" }, { type: "text", text: '{"decisao":"COMPRA","motivo":"a"}' }] }
         : { output: [{ type: "reasoning" }, { type: "message", content: [{ type: "output_text", text: '{"decisao":"AGUARDAR","motivo":"b"}' }] }] };
       return new Response(JSON.stringify(body));
     }) as unknown as typeof fetch;
-    const ps = loadProviders({ ANTHROPIC_API_KEY: "ka", OPENAI_API_KEY: "ko" }, f);
-    const got = await Promise.all(ps.map(async (p) => parseVerdict(p.name, await p.ask("s", "u", {}))));
-    expect(got.map((g) => g.decision)).toEqual(["COMPRA", "AGUARDAR"]);
+    const env = { ANTHROPIC_API_KEY: "ka", OPENAI_API_KEY: "ko" };
+    const paid = await loadClaude(env, f)!.ask("s", "u", {});
+    expect(parseVerdict("Claude", paid.value()).decision).toBe("COMPRA");
+    expect(paid.usd).toBeCloseTo(0.02, 6); // 5.000 × US$ 2/M + 1.000 × US$ 10/M
+    expect(JSON.parse(String(calls[0].init.body))).toMatchObject({ model: "claude-sonnet-5-6", max_tokens: 4000, output_config: { effort: "low" } });
+    const ps = loadProviders(env, f);
+    expect(ps.map((p) => p.name)).toEqual(["ChatGPT"]); // a Claude nunca entra na análise de todo sinal
+    expect(parseVerdict("ChatGPT", await ps[0].ask("s", "u", {})).decision).toBe("AGUARDAR");
     expect(JSON.stringify(calls[0])).not.toContain("ko");
     expect(JSON.stringify(calls[1])).not.toContain("ka");
     expect(calls.every((c) => c.init.redirect === "error")).toBe(true);

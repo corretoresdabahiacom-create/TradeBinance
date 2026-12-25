@@ -70,6 +70,8 @@ export class EventReporter {
     } catch {
       /* aviso nunca derruba o robô */
     }
+    // Quem vai entrar à mão precisa do sinal já: não espera o lote de 5 s.
+    if (this.timer && (type === "signal" || type === "ai_read") && Date.now() >= this.retryAt) void this.flush();
     return event;
   }
 

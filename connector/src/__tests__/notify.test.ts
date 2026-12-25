@@ -68,6 +68,17 @@ describe("avisos de sinal (laranja)", () => {
     expect(JSON.parse(h.pushes[0]).level).toBe("signal");
     expect(h.sent.filter((s) => s.url.includes("api.telegram.org"))).toHaveLength(1);
   });
+  it("com IA, o aviso só sai depois da aprovação; em estudo ou recusado, silêncio", async () => {
+    const h = harness({}, "paper");
+    const signal = (patternSignal("15m").data as { signal: object }).signal;
+    h.notifier.handle(ev("signal", { data: { signal, eligible: true, aiPending: true } }));
+    h.notifier.handle(ev("ai_read", { data: { robot: true, approved: false, entry: signal } }));
+    await sleep();
+    expect(h.sent).toHaveLength(0);
+    h.notifier.handle(ev("ai_read", { data: { robot: true, approved: true, entry: signal, willTrade: false } }));
+    await sleep();
+    expect(h.sent.find((s) => s.url.includes("api.telegram.org"))!.body).toContain("SINAL DE COMPRA");
+  });
   it("ignora outros tempos gráficos e sinais não validados; liga com as opções", async () => {
     const h = harness({}, "paper");
     h.notifier.handle(patternSignal("1h"));

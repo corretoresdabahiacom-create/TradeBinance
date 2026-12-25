@@ -18,6 +18,6 @@ export function alertLevel(events: BotEvent[], now = Date.now()): AlertLevel {
       (e.severity === "critical" || (e.mode === "live" && (e.type === "position_opened" || e.type === "position_closed" || e.type === "protection_failed")))
   );
   if (red) return "alert";
-  const sig = events.some((e) => e.type === "signal" && recent(e, SIGNAL_WINDOW_MS) && (e.data as { eligible?: boolean } | null | undefined)?.eligible === true);
+  const sig = events.some((e) => e.type === "signal" && recent(e, SIGNAL_WINDOW_MS) && e.data?.aiPending !== true && (e.data as { eligible?: boolean } | null | undefined)?.eligible === true);
   return sig ? "signal" : "none";
 }

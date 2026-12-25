@@ -48,7 +48,7 @@ const PICK_SCHEMA = {
 /**
  * LEITOR DE MERCADO: roda no Railway, com o painel aberto ou fechado. Varre a Binance Futures, escolhe os pares e, a
  * cada vela fechada, procura entradas neles. As regras acham a oportunidade; as IAs confirmam ou recusam. Sinal só sai
- * quando TODAS as que responderam concordam. Nunca envia ordem.
+ * quando TODAS as que responderam concordam, com certeza. Nunca envia ordem e nunca consulta a Claude, que é paga.
  *
  * Confirmados e recusados ficam gravados antes do resultado existir: é o que permite medir se as IAs ajudam.
  */
@@ -157,7 +157,7 @@ export class AiWatcher {
     }
     if (!signal) return false;
 
-    const { opinions: answers, errors, approved } = await this.desk.review(this.market, signal, candles, fundingRate, this.limit);
+    const { opinions: answers, errors, approved } = await this.desk.review(this.market, signal, candles, fundingRate, { limit: this.limit });
     const want = signal.direction === "LONG" ? "COMPRA" : "VENDA";
     // Sem resposta de IA não há confirmação nem recusa: não vira sinal das IAs nem entra na medição delas.
     if (approved === null) {

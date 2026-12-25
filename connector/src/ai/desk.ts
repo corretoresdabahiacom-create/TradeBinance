@@ -5,11 +5,14 @@ import { priceLevels, reversalAt } from "../signals/support-resistance";
 import type { Candle, StrategySignal } from "../signals/types";
 import type { FuturesClient } from "../exchange/futures-client";
 import { COST_PCT } from "./market-scan";
-import type { AiProvider } from "./providers";
+import type { ClaudeBudget } from "./budget";
+import type { AiProvider, Arbiter } from "./providers";
 
 export interface Opinion {
   ai: string;
   decision: "COMPRA" | "VENDA" | "AGUARDAR";
+  /** false = a IA respondeu, mas em dúvida. */
+  sure: boolean;
   reason: string;
   /** O que a IA leu antes de decidir: tendência, níveis, velas, indicadores. */
   analysis: string[];
@@ -18,6 +21,8 @@ export interface Opinion {
 export interface Review {
   /** null = nenhuma IA respondeu: não há aprovação nem recusa. */
   approved: boolean | null;
+  /** As IAs divergiram ou não tiveram certeza: é o único caso em que a Claude é consultada. */
+  doubt: boolean;
   opinions: Opinion[];
   errors: string[];
 }
@@ -35,13 +40,14 @@ const text = (description: string) => ({ type: "string", description });
 const VERDICT_SCHEMA = {
   type: "object",
   additionalProperties: false,
-  required: ["tendencia", "suporte_resistencia", "velas", "indicadores", "decisao", "motivo"],
+  required: ["tendencia", "suporte_resistencia", "velas", "indicadores", "decisao", "certeza", "motivo"],
   properties: {
     tendencia: text("tempo atual e maior, 1 frase"),
     suporte_resistencia: text("níveis próximos e espaço até o alvo, 1 frase"),
     velas: text("tipo da vela e onde ela apareceu, 1 frase"),
     indicadores: text("médias, RSI, ATR e volume, 1 frase"),
     decisao: { type: "string", enum: ["COMPRA", "VENDA", "AGUARDAR"] },
+    certeza: { type: "string", enum: ["ALTA", "DUVIDA"], description: "DUVIDA quando houver argumento forte dos dois lados" },
     motivo: text("até 2 frases"),
   },
 };
@@ -55,7 +61,7 @@ export function parseVerdict(ai: string, raw: unknown): Opinion {
   const analysis = [["Tendência", o?.tendencia], ["Suporte e resistência", o?.suporte_resistencia], ["Velas", o?.velas], ["Indicadores", o?.indicadores]]
     .filter(([, v]) => clip(v, 300))
     .map(([k, v]) => `${k}: ${clip(v, 300)}`);
-  return { ai, decision: d, reason: clip(o?.motivo, 400), analysis };
+  return { ai, decision: d, sure: o?.certeza === "ALTA", reason: clip(o?.motivo, 400), analysis };
 }
 
 /** Resumo numérico do gráfico para a IA: são as mesmas velas da tela da Binance, sem erro de leitura de imagem. */
@@ -85,7 +91,7 @@ export function describe(candles: Candle[]): Record<string, unknown> {
 
 const HIGHER: Record<string, string> = { "1m": "15m", "3m": "15m", "5m": "1h", "15m": "1h", "30m": "4h", "1h": "4h", "2h": "1d", "4h": "1d", "1d": "1d" };
 
-/** As IAs com chave no Railway e o teto diário, divididos entre o robô e o Leitor de mercado. */
+/** ChatGPT e Gemini analisam; a Claude só desempata. O teto diário é dividido entre o robô e o Leitor de mercado. */
 export class AiDesk {
   private day = "";
   used = 0;
@@ -94,8 +100,14 @@ export class AiDesk {
 
   constructor(
     readonly providers: AiProvider[],
-    readonly maxPerDay = 40
+    readonly maxPerDay = 40,
+    readonly claude: { arbiter: Arbiter; budget: ClaudeBudget } | null = null
   ) {}
+
+  /** Há alguma IA configurada: o robô só entra com aprovação delas. */
+  get active(): boolean {
+    return this.providers.length > 0 || this.claude !== null;
+  }
 
   /** Reserva uma análise no teto diário (cada uma pode custar dinheiro nas contas das IAs). */
   private allow(limit: number): boolean {
@@ -118,20 +130,41 @@ export class AiDesk {
     return { answers: res.flatMap((x) => (x.status === "fulfilled" ? [x.value] : [])), errors };
   }
 
-  /** Estudo completo de UMA entrada achada pelas regras. Só aprova se TODAS as IAs que responderam escolherem a mesma direção. */
-  async review(market: FuturesClient, signal: StrategySignal, candles: Candle[], fundingRate: number | undefined, limit?: number): Promise<Review> {
+  /**
+   * Estudo completo de UMA entrada achada pelas regras. Todas aprovam com certeza → aprova. Todas recusam → recusa. Dúvida →
+   * a Claude decide, se `claudeMaxUsd` (limite do mês) permitir; sem ela, dúvida é não entrar.
+   */
+  async review(market: FuturesClient, signal: StrategySignal, candles: Candle[], fundingRate: number | undefined, opts: { limit?: number; claudeMaxUsd?: number } = {}): Promise<Review> {
+    if (this.providers.length === 0) {
+      return { approved: null, doubt: false, opinions: [], errors: this.claude ? ["falta a chave do Gemini ou do ChatGPT: a Claude só entra para desempatar"] : [] };
+    }
     const higher = HIGHER[signal.interval] ?? "1d";
     const big = closedCandlesOnly(await market.klines(signal.symbol, higher, 200), market.serverNow());
-    const { answers, errors } = await this.askAll(
+    const question =
       `Par ${signal.symbol}, tempo ${signal.interval}. As regras encontraram: ${signal.strategyName}, ${signal.direction === "LONG" ? "COMPRA" : "VENDA"}.\n` +
-        `Motivos: ${signal.reasons.join(" ")}\nEntrada ${signal.entryReference}, stop ${signal.stopLoss}, alvo ${signal.takeProfit}. Funding ${fundingRate ?? "desconhecido"}.\n` +
-        `Estude o gráfico e decida: vale entrar agora? Responda a direção se concordar, ou AGUARDAR se houver dúvida.\n` +
-        `Gráfico ${signal.interval}: ${JSON.stringify(describe(candles))}\nGráfico ${higher}: ${JSON.stringify(describe(big))}`,
-      VERDICT_SCHEMA,
-      parseVerdict,
-      limit
-    );
+      `Motivos: ${signal.reasons.join(" ")}\nEntrada ${signal.entryReference}, stop ${signal.stopLoss}, alvo ${signal.takeProfit}. Funding ${fundingRate ?? "desconhecido"}.\n` +
+      `Estude o gráfico e decida: vale entrar agora? Responda a direção se vale, ou AGUARDAR se não vale.\n` +
+      `Gráfico ${signal.interval}: ${JSON.stringify(describe(candles))}\nGráfico ${higher}: ${JSON.stringify(describe(big))}`;
+    const { answers, errors } = await this.askAll(question, VERDICT_SCHEMA, parseVerdict, opts.limit);
+    if (answers.length === 0) return { approved: null, doubt: false, opinions: answers, errors };
     const want = signal.direction === "LONG" ? "COMPRA" : "VENDA";
-    return { approved: answers.length ? answers.every((a) => a.decision === want) : null, opinions: answers, errors };
+    const yes = answers.filter((a) => a.decision === want);
+    const doubt = yes.length === answers.length ? yes.some((a) => !a.sure) : yes.length > 0 || answers.every((a) => !a.sure);
+    if (!doubt) return { approved: yes.length > 0, doubt, opinions: answers, errors };
+    if (!this.claude || !opts.claudeMaxUsd) return { approved: false, doubt, opinions: answers, errors };
+    try {
+      const final = await this.askClaude(`${question}\nOutras IAs ficaram em dúvida: ${JSON.stringify(answers.map((a) => ({ decisao: a.decision, certeza: a.sure ? "ALTA" : "DUVIDA", motivo: a.reason })))}\nVocê desempata. Se a dúvida continuar, responda AGUARDAR.`, opts.claudeMaxUsd);
+      return { approved: final.decision === want, doubt, opinions: [...answers, final], errors };
+    } catch (err) {
+      const problem = `Claude não desempatou: ${(err as Error).message}`.slice(0, 220);
+      this.lastError = problem;
+      return { approved: false, doubt, opinions: answers, errors: [...errors, problem] };
+    }
+  }
+
+  private async askClaude(question: string, maxUsd: number): Promise<Opinion> {
+    const { arbiter, budget } = this.claude!;
+    const read = await budget.spend(maxUsd, arbiter.worstUsd(TRADER, question), () => arbiter.ask(TRADER, question, VERDICT_SCHEMA));
+    return parseVerdict("Claude", read());
   }
 }

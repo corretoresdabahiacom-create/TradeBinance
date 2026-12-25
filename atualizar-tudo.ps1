@@ -18,7 +18,7 @@ Expand-Archive $Zip -DestinationPath $tmp -Force
 $src = Join-Path $tmp "market-analysis-platform"
 $must = @("frontend\src\components\ManualEntryForm.tsx", "frontend\src\components\CandleChart.tsx", "frontend\src\hooks\useLiveCandles.ts",
   "frontend\src\components\ThemeToggle.tsx", "frontend\src\components\DemoAccountCard.tsx", "worker\src\lib\manual-orders.ts",
-  "worker\src\lib\paper-account.ts", "connector\src\bot\manual-entry.ts", "worker\src\__tests__\binance-proxy.test.ts", "connector\src\bot\latency.ts", "connector\src\backtest\intrabar.ts", "frontend\src\components\RobotOperationPanel.tsx", "frontend\src\components\SignalCatalog.tsx", "frontend\src\components\CatalogScheduler.tsx", "frontend\src\lib\time-catalog.ts", "frontend\src\components\LatencyPanel.tsx", "connector\src\bot\paper-account.ts", "frontend\src\components\AutoEntryPanel.tsx", "worker\src\lib\auto-entry.ts", "connector\src\bot\auto-entry.ts", "worker\src\lib\security.ts", "worker\src\__tests__\security.test.ts", "frontend\public\theme-init.js", "docs\SEGURANCA.md", "connector\src\backtest\multiple-testing.ts", "frontend\src\lib\multiple-testing.ts", "frontend\src\lib\forward-test.ts", "connector\src\ai\watcher.ts", "worker\src\lib\ai-watch.ts", "frontend\src\components\AiReaderPanel.tsx", "frontend\src\components\LivePositions.tsx", "frontend\src\lib\min-entry.ts", "connector\src\ai\desk.ts", "frontend\src\components\AiGate.tsx", "frontend\src\components\SymbolPicker.tsx")
+  "worker\src\lib\paper-account.ts", "connector\src\bot\manual-entry.ts", "worker\src\__tests__\binance-proxy.test.ts", "connector\src\bot\latency.ts", "connector\src\backtest\intrabar.ts", "frontend\src\components\RobotOperationPanel.tsx", "frontend\src\components\SignalCatalog.tsx", "frontend\src\components\CatalogScheduler.tsx", "frontend\src\lib\time-catalog.ts", "frontend\src\components\LatencyPanel.tsx", "connector\src\bot\paper-account.ts", "frontend\src\components\AutoEntryPanel.tsx", "worker\src\lib\auto-entry.ts", "connector\src\bot\auto-entry.ts", "worker\src\lib\security.ts", "worker\src\__tests__\security.test.ts", "frontend\public\theme-init.js", "docs\SEGURANCA.md", "connector\src\backtest\multiple-testing.ts", "frontend\src\lib\multiple-testing.ts", "frontend\src\lib\forward-test.ts", "connector\src\ai\watcher.ts", "worker\src\lib\ai-watch.ts", "frontend\src\components\AiReaderPanel.tsx", "frontend\src\components\LivePositions.tsx", "frontend\src\lib\min-entry.ts", "connector\src\ai\desk.ts", "frontend\src\components\AiGate.tsx", "frontend\src\components\SymbolPicker.tsx", "frontend\src\components\NextCandle.tsx", "connector\src\ai\budget.ts", "worker\src\lib\ai-spend.ts")
 foreach ($m in $must) { if (-not (Test-Path (Join-Path $src $m))) { throw "Zip antigo ou errado: falta $m" } }
 Write-Host "Conteúdo do zip conferido." -ForegroundColor Green
 
@@ -47,7 +47,7 @@ if ($LASTEXITCODE -ne 0) { throw "deploy do painel falhou" }
 # O robo (Railway) por ultimo: ele ja encontra o Worker novo, e o antigo grava a conta demo antes de sair.
 Set-Location $Repo
 git add -A
-git commit -m "IAs decidem as entradas do robo e moedas escolhidas no painel"
+git commit -m "Sinal da proxima vela na tela e Claude so na duvida com limite de gasto"
 git push
 if ($LASTEXITCODE -ne 0) { throw "git push falhou" }
 Write-Host "GitHub atualizado (o Railway publica o robô sozinho)." -ForegroundColor Green

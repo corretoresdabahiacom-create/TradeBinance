@@ -31,6 +31,8 @@ export interface AiStatus {
   used: number;
   max: number;
   error: string | null;
+  /** A Claude só desempata. usd = gasto do mês; null = ainda não lido. */
+  claude: { key: boolean; usd: number | null; limit: number } | null;
 }
 
 function validateAi(v: unknown): AiStatus | null {
@@ -38,7 +40,10 @@ function validateAi(v: unknown): AiStatus | null {
   const count = (x: unknown): x is number => Number.isInteger(x) && (x as number) >= 0 && (x as number) <= 1e6;
   const names = strList(o?.names, 5, 20);
   if (!o || !names || !count(o.used) || !count(o.max)) return null;
-  return { names, used: o.used, max: o.max, error: typeof o.error === "string" ? o.error.slice(0, 300) : null };
+  const c = o.claude as Record<string, unknown> | null | undefined;
+  const money = (x: unknown): x is number => typeof x === "number" && x >= 0 && x <= 1e6;
+  const claude = c && typeof c.key === "boolean" && money(c.limit) ? { key: c.key, usd: money(c.usd) ? c.usd : null, limit: c.limit } : null;
+  return { names, used: o.used, max: o.max, claude, error: typeof o.error === "string" ? o.error.slice(0, 300) : null };
 }
 
 export interface LivePosition {

@@ -6,7 +6,7 @@ describe("valor por operação e horário (painel)", () => {
     const { operation: _omit, ...old } = DEFAULT_SETTINGS;
     const v = validateSettings(old);
     expect(v.ok).toBe(true);
-    if (v.ok) expect(v.settings.operation).toEqual({ tradeValueUsd: 0, schedule: { enabled: false, start: "09:00", end: "18:00" }, earlyEntry: false, profile: "moderado", closeAtEnd: false, symbols: [] });
+    if (v.ok) expect(v.settings.operation).toEqual({ tradeValueUsd: 0, schedule: { enabled: false, start: "09:00", end: "18:00" }, earlyEntry: false, profile: "moderado", closeAtEnd: false, symbols: [], claudeMaxUsd: 2 });
   });
   it("valida valor, horário e entrada antecipada", () => {
     const ok = validateSettings({ ...DEFAULT_SETTINGS, operation: { tradeValueUsd: 250.555, schedule: { enabled: true, start: "22:00", end: "02:00" }, earlyEntry: true } });
@@ -16,7 +16,7 @@ describe("valor por operação e horário (painel)", () => {
     expect(validateSettings({ ...DEFAULT_SETTINGS, operation: { ...DEFAULT_SETTINGS.operation, schedule: { enabled: true, start: "9h", end: "18:00" } } }).ok).toBe(false);
     expect(validateSettings({ ...DEFAULT_SETTINGS, operation: { ...DEFAULT_SETTINGS.operation, schedule: { enabled: true, start: "10:00", end: "10:00" } } }).ok).toBe(false);
     expect(validateSettings({ ...DEFAULT_SETTINGS, operation: { ...DEFAULT_SETTINGS.operation, earlyEntry: "sim" } }).ok).toBe(false);
-    for (const bad of [{ profile: "suicida" }, { profile: "constructor" }, { closeAtEnd: "sim" }, { symbols: ["BTC"] }, { symbols: "BTCUSDT" }, { symbols: ["<b>USDT"] }, { symbols: ["AAUSDT", "ABUSDT", "ACUSDT", "ADUSDT", "AEUSDT", "AFUSDT"] }]) {
+    for (const bad of [{ profile: "suicida" }, { profile: "constructor" }, { closeAtEnd: "sim" }, { symbols: ["BTC"] }, { claudeMaxUsd: 51 }, { claudeMaxUsd: -1 }, { claudeMaxUsd: "2" }, { symbols: "BTCUSDT" }, { symbols: ["<b>USDT"] }, { symbols: ["AAUSDT", "ABUSDT", "ACUSDT", "ADUSDT", "AEUSDT", "AFUSDT"] }]) {
       expect(validateSettings({ ...DEFAULT_SETTINGS, operation: { ...DEFAULT_SETTINGS.operation, ...bad } }).ok).toBe(false);
     }
   });

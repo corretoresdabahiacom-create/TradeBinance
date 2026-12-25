@@ -921,9 +921,34 @@ export const HELP_SECTIONS: Array<HelpSection & { group: (typeof HELP_GROUPS)[nu
     ),
   },
   {
+    id: "sinal-proxima-vela",
+    group: "Robô",
+    title: "Sinal da próxima vela (para entrar à mão na Binance)",
+    keywords: "sinal comprar vender proxima vela manual binance site aguarde prepare entrar agora",
+    body: (
+      <>
+        <Table
+          head={["Na tela", "O que fazer"]}
+          rows={[
+            ["AGUARDE", "Não há entrada."],
+            ["PREPARE-SE", "A vela ainda não fechou e pode mudar. Não entre ainda."],
+            ["ESPERE: IAs analisando", "A vela fechou e as IAs estão estudando. Leva até 1 minuto."],
+            ["▲ COMPRAR / ▼ VENDER AGORA", "Entrada liberada na vela que acabou de abrir, com stop e alvo."],
+            ["NÃO ENTRE MAIS", "O preço já saiu do ponto. Espere o próximo sinal."],
+            ["SEM SINAL", "O robô não está respondendo. Não use esta tela para entrar."],
+          ]}
+        />
+        <p>
+          O sinal também aparece no título da aba e nos avisos do celular. Com a aba escondida, o navegador pode atrasar a atualização em até 1 minuto: deixe
+          o painel e a Binance em janelas lado a lado.
+        </p>
+      </>
+    ),
+  },
+  {
     id: "leitor-ia",
     group: "Robô",
-    title: "Leitor de mercado com IA (Claude e ChatGPT)",
+    title: "Leitor de mercado com IA (Gemini e ChatGPT)",
     keywords: "ia inteligencia artificial claude chatgpt openai leitor mercado pares segundo plano sinal proxima vela suporte resistencia martelo",
     body: (
       <>
@@ -935,7 +960,7 @@ export const HELP_SECTIONS: Array<HelpSection & { group: (typeof HELP_GROUPS)[nu
           <li>Separa os pares mais negociados (cripto e também ouro, petróleo e outros que a Binance lista) e calcula tendência, RSI, suporte, resistência e custo.</li>
           <li>As IAs escolhem até 8 pares para acompanhar. A escolha é refeita a cada 6 horas ou quando você clica de novo.</li>
           <li>A cada vela fechada, as regras do robô procuram uma entrada nesses pares: vela de reversão em suporte ou resistência primeiro, depois as outras estratégias.</li>
-          <li>Achando uma, as IAs recebem as velas reais dos dois tempos e dizem se concordam. O sinal só sai quando todas as que responderam concordam.</li>
+          <li>Achando uma, as IAs recebem as velas reais dos dois tempos e dizem se concordam. O sinal só sai quando todas as que responderam concordam com certeza. O Leitor não consulta a Claude.</li>
         </ol>
         <p>
           O sinal aparece no painel e chega pelos avisos do celular, Telegram ou WhatsApp. O robô não opera esse sinal: a decisão é sua. A
@@ -1520,7 +1545,7 @@ LIVE_TRADING_CONFIRM=EU_ENTENDO_QUE_E_DINHEIRO_REAL`}</Cmd>
           [<C key="6">LIVE_TRADING_CONFIRM</C>, "Frase obrigatória para o modo real."],
           [<C key="7">BINANCE_API_KEY / SECRET</C>, "Chaves da conta real (modo Real; na testnet servem se não houver as chaves próprias)."],
           [<C key="7b">BINANCE_TESTNET_API_KEY / SECRET</C>, "Chaves da testnet (modo Testnet). Opcionais: sem elas vale BINANCE_API_KEY/SECRET."],
-          [<C key="7c">ANTHROPIC_API_KEY / OPENAI_API_KEY / GEMINI_API_KEY</C>, "Chaves de Claude, ChatGPT e Gemini. Com uma ou mais, o robô só entra se todas que responderem aprovarem. Ficam só no Railway. Claude e ChatGPT cobram por uso; o Gemini tem chave gratuita com limite."],
+          [<C key="7c">ANTHROPIC_API_KEY / OPENAI_API_KEY / GEMINI_API_KEY</C>, "Gemini e ChatGPT analisam todo sinal: o robô só entra se todas que responderem aprovarem. A Claude só desempata quando há dúvida, até o limite em dólar do quadro do robô. Ficam só no Railway. Claude e ChatGPT cobram por uso; o Gemini tem chave gratuita com limite."],
           [<C key="7d">AI_MAX_PER_DAY</C>, "Teto de análises das IAs por dia (padrão 40)."],
           [<C key="8">BOT_SYMBOLS</C>, "Moedas usadas enquanto você não escolher outras no quadro do robô."],
           [<C key="9">BOT_INTERVALS</C>, "Tempos gráficos (ex.: 15m,1h)."],

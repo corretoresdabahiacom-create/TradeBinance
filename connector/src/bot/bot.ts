@@ -421,6 +421,7 @@ export class TradingBot {
     // Dados de mercado (produção) usados no pré-sinal: relógio da Binance de produção também.
     if (this.market !== this.trading) await this.market.syncTime().catch(() => undefined);
 
+    void this.desk?.claude?.budget.refresh().catch(() => undefined); // só para o painel mostrar; cada consulta confere de novo
     await this.syncSettings(true); // antes de tudo: é o painel que diz quais moedas operar
     const want = this.wantedSymbols();
     this.cfg.symbols = await this.loadSymbols(want);
@@ -545,7 +546,7 @@ export class TradingBot {
       intervals: [...this.cfg.intervals],
       strategies,
       openPositions: this.positions.size,
-      ai: this.desk ? { names: this.desk.providers.map((p) => p.name), used: this.desk.used, max: this.desk.maxPerDay, error: this.desk.lastError } : null,
+      ai: this.desk ? { names: this.desk.providers.map((p) => p.name), used: this.desk.used, max: this.desk.maxPerDay, error: this.desk.lastError, claude: { key: this.desk.claude !== null, usd: this.desk.claude?.budget.usd ?? null, limit: this.operation.claudeMaxUsd } } : null,
       positions: [...this.positions.values()].map((p) => ({
         symbol: p.symbol,
         direction: p.direction,
@@ -1606,6 +1607,7 @@ export class TradingBot {
       this.events.emit(symbol, "signal", "info", `${signal.strategyName} ${signal.direction} em ${interval}.`, {
         signal,
         eligible: isEligible,
+        aiPending: isEligible && this.aiStudies(symbol), // o painel e os avisos esperam a decisão das IAs
       });
       if (this.earlyTraded.has(`${symbol}|${interval}|${last.openTime}|${strategyId}`)) {
         this.events.emit(symbol, "entry_rejected", "info", "Sinal confirmado no fechamento: o robô já entrou nesta vela com ela em movimento.", { strategyId, interval });
@@ -1701,18 +1703,24 @@ export class TradingBot {
     return gate.ok ? null : gate.reason;
   }
 
-  /** Sinal das regras: com IA configurada, ela estuda o gráfico e precisa aprovar antes de o robô entrar. */
+  private aiStudies(symbol: string): boolean {
+    return this.desk?.active === true && !this.positions.has(symbol);
+  }
+
+  /**
+   * Sinal das regras: com IA configurada, ela estuda o gráfico e precisa aprovar antes de o robô entrar. Estuda mesmo com o
+   * robô impedido (valor 0, pausa, limite do dia): o sinal na tela serve para quem entra à mão na Binance.
+   */
   private async tryEnter(signal: StrategySignal, now: number): Promise<void> {
     const symbol = signal.symbol;
     const problem = this.entryProblem(symbol, now);
     if (problem) {
       this.events.emit(symbol, "entry_rejected", "info", problem, { strategyId: signal.strategyId });
-      return;
     }
-    if (!this.desk?.providers.length) return this.enter(signal, now);
+    if (!this.aiStudies(symbol)) return problem ? undefined : this.enter(signal, now);
     // Fora do ciclo: a IA leva segundos, e o acompanhamento das posições e o botão de emergência não podem esperar por ela.
     const p = (this.reviews.get(symbol) ?? Promise.resolve())
-      .then(() => this.reviewAndEnter(signal, this.desk!))
+      .then(() => this.reviewAndEnter(signal, this.desk!, problem !== null))
       .catch((err: Error) => void this.events.emit(symbol, "error", "warning", `Análise das IAs em ${symbol} falhou, o robô não entrou: ${err.message}`))
       .finally(() => {
         if (this.reviews.get(symbol) === p) this.reviews.delete(symbol);
@@ -1720,28 +1728,31 @@ export class TradingBot {
     this.reviews.set(symbol, p);
   }
 
-  private async reviewAndEnter(signal: StrategySignal, desk: AiDesk): Promise<void> {
+  private async reviewAndEnter(signal: StrategySignal, desk: AiDesk, blocked: boolean): Promise<void> {
     const { symbol, interval } = signal;
-    if (!this.running || this.entryProblem(symbol, Date.now())) return; // outro sinal da fila já entrou, ou bloquearam
+    if (!this.running || this.positions.has(symbol)) return; // outro sinal da fila já entrou
     const candles = this.recentCandles.get(`${symbol}|${interval}`) ?? [];
-    const { approved, opinions, errors } = await desk.review(this.market, signal, candles, await this.fundingRate(symbol));
+    const { approved, doubt, opinions, errors } = await desk.review(this.market, signal, candles, await this.fundingRate(symbol), { claudeMaxUsd: this.operation.claudeMaxUsd });
     const want = signal.direction === "LONG" ? "COMPRA" : "VENDA";
     const what = `${want} em ${symbol} (${interval}): ${signal.strategyName}`;
+    const tie = !doubt ? "" : opinions.some((o) => o.ai === "Claude") ? " (houve dúvida, a Claude desempatou)" : " (dúvida sem desempate)";
     this.events.emit(
       symbol,
       "ai_read",
       approved === null ? "warning" : "info",
-      approved ? `IAs aprovaram ${what}.` : approved === false ? `IAs recusaram ${what}.` : `Robô não entrou: nenhuma IA respondeu sobre ${what}${errors.length ? ` — ${errors.join(" · ")}` : ""}.`,
+      approved ? `IAs aprovaram ${what}${tie}.` : approved === false ? `IAs recusaram ${what}${tie}.` : `Robô não entrou: nenhuma IA respondeu sobre ${what}${errors.length ? ` — ${errors.join(" · ")}` : ""}.`,
       {
         robot: true,
         approved,
+        entry: signal,
+        willTrade: !blocked,
         opinions,
         errors,
         // Só a recusa vai para o catálogo (mede se recusar ajudou); a aprovada é medida pela própria operação.
         ...(approved === false ? { signal: { ...signal, setupName: signal.strategyName, strategyName: "IA recusou" } } : {}),
       }
     );
-    if (!approved) return;
+    if (!approved || blocked) return;
     while (this.controlBusy) await new Promise((r) => setTimeout(r, 20));
     this.controlBusy = true;
     try {

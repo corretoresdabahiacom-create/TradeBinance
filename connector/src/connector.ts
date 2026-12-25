@@ -20,7 +20,8 @@ import { latency } from "./bot/latency";
 import { Notifier } from "./notify/notifier";
 import { loadNotifyConfig } from "./notify/config";
 import { AiDesk } from "./ai/desk";
-import { loadProviders } from "./ai/providers";
+import { ClaudeBudget, workerSpendStore } from "./ai/budget";
+import { loadClaude, loadProviders } from "./ai/providers";
 import { AiWatcher } from "./ai/watcher";
 import { FuturesClient, FUTURES_PROD_URL } from "./exchange/futures-client";
 
@@ -339,7 +340,12 @@ const STOP_WAKE_MS = Math.max(0, Number(process.env.STOP_WAKE_MINUTES ?? "0") ||
 
 let bot: TradingBot | null = null;
 /** Quem tem chave no Railway decide as entradas junto com as regras. */
-const aiDesk = new AiDesk(loadProviders(), Math.max(1, Number(process.env.AI_MAX_PER_DAY) || 40));
+const claude = loadClaude();
+const aiDesk = new AiDesk(
+  loadProviders(),
+  Math.max(1, Number(process.env.AI_MAX_PER_DAY) || 40),
+  claude && { arbiter: claude, budget: new ClaudeBudget(workerSpendStore(WORKER_URL, INGEST_TOKEN)) }
+);
 let botEvents: EventReporter | null = null;
 let notifier: Notifier | null = null;
 let botMode: TradingMode | null = null;

@@ -10,6 +10,7 @@ import { useBotEvents } from "../hooks/useBotEvents";
 import { useBotControl } from "../hooks/useBotControl";
 import { EmergencyBar } from "../components/EmergencyBar";
 import { CandleChart } from "../components/CandleChart";
+import { NextCandle } from "../components/NextCandle";
 import { ManualEntryForm } from "../components/ManualEntryForm";
 import { CatalogScheduler } from "../components/CatalogScheduler";
 import { DemoAccountCard } from "../components/DemoAccountCard";
@@ -78,7 +79,8 @@ export function MarketDashboardPage({ symbol = "BTCUSDT" }: MarketDashboardPageP
   /** Moeda do gráfico e da entrada manual: só as que o robô acompanha. */
   const coin = coins.includes(picked) ? picked : coins[0];
   usePresence();
-  useAlertIcon(botEvents ?? []);
+  const [headline, setHeadline] = useState<string | null>(null);
+  useAlertIcon(botEvents ?? [], headline);
 
   const confluenceScore = summary?.confluence?.score ?? null;
   const direction = summary?.confluence?.direction ?? null;
@@ -189,6 +191,12 @@ export function MarketDashboardPage({ symbol = "BTCUSDT" }: MarketDashboardPageP
         <SectionBoundary name="alertas do robô">
           <BotCriticalBanner events={botEvents} />
         </SectionBoundary>
+
+        <div className="app-signal">
+          <SectionBoundary name="sinal da próxima vela">
+            <NextCandle bots={botControl.bots} onHeadline={setHeadline} />
+          </SectionBoundary>
+        </div>
 
         <div className="app-grid">
           <div className="app-col">

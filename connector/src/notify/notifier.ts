@@ -105,6 +105,13 @@ export class Notifier {
   }
 
   private noticeFor(e: BotEvent): Notice | null {
+    if (e.type === "ai_read" && e.data?.robot === true && e.data.approved === true) {
+      // As IAs aprovaram: é este o aviso de compra ou venda (o sinal das regras ficou esperando).
+      const d = e.data as { entry: unknown; willTrade?: boolean };
+      const n = signalNotice(e, d.entry as never, true, d.willTrade === true);
+      return this.firstTime(n.tag) ? n : null;
+    }
+    if (e.data?.aiPending === true) return null;
     if (e.type === "pattern_signal" || e.type === "signal") {
       const d = e.data as { signal?: { interval?: string; direction?: string }; eligible?: boolean; validated?: boolean; willTrade?: boolean; ai?: boolean } | undefined;
       const sig = d?.signal;
